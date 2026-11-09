@@ -1,0 +1,162 @@
+"""compress() / decompress(): predictor + range coders + container.
+
+The token sequence is split into K contiguous chunks ("streams"), each coded
+independently with its own context and range coder. All streams advance in
+lockstep, one token per step, so the predictor can batch them. Chunk sizes
+differ by at most one; in the last step, finished streams are fed a fixed
+padding token, identically in the encoder and the decoder.
+"""
+
+import hashlib
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from lmc import container
+from lmc.coder import RangeDecoder, RangeEncoder
+from lmc.container import FormatError, Header
+from lmc.predictors import build_predictor
+from lmc.predictors.base import Predictor
+
+Progress = Callable[[int, int], None]
+PAD = 0                           # token fed to streams that have already finished
+MIN_AUTO_CHUNK = 16384            # auto mode: at least this many tokens per stream
+MAX_AUTO_STREAMS = 128
+PROGRESS_EVERY = 64               # steps
+
+
+@dataclass
+class Stats:
+    mode: int
+    original_len: int
+    compressed_len: int
+    n_symbols: int = 0
+    n_streams: int = 0
+    ideal_bits: float = 0.0   # -log2 of the model's probabilities, before quantisation
+    coded_bits: float = 0.0   # -log2 of the quantised frequencies actually coded
+
+
+def auto_streams(n_symbols: int, max_streams: int = MAX_AUTO_STREAMS) -> int:
+    return max(1, min(max_streams, n_symbols // MIN_AUTO_CHUNK))
+
+
+def _layout(n: int, k: int) -> tuple[np.ndarray, int, int]:
+    """Chunk start offsets, base chunk length, and how many chunks get one extra token."""
+    base, extra = divmod(n, k)
+    sizes = np.full(k, base, dtype=np.int64)
+    sizes[:extra] += 1
+    offsets = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+    return offsets, base, extra
+
+
+def _stored(data: bytes, sha: bytes, stats: Stats | None = None) -> tuple[bytes, Stats]:
+    blob = container.pack(Header(container.MODE_STORED, len(data), sha), data)
+    s = stats or Stats(container.MODE_STORED, len(data), 0)
+    s.mode, s.compressed_len = container.MODE_STORED, len(blob)
+    return blob, s
+
+
+def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_streams: int = 0,
+             progress: Progress | None = None) -> tuple[bytes, Stats]:
+    """`predictor` may be a zero-argument factory, so empty input never loads a model.
+    n_streams=0 picks the number of streams automatically."""
+    sha = hashlib.sha256(data).digest()
+    if not data:
+        return _stored(data, sha)
+    if callable(predictor):
+        predictor = predictor()
+    tok = predictor.tokenizer
+
+    try:
+        ids = tok.encode(data)
+        lossless = tok.decode(ids) == data
+    except UnicodeDecodeError:
+        lossless = False
+    if not lossless:
+        return _stored(data, sha)  # non-UTF-8 or otherwise not round-trippable: R2 fallback
+
+    n = len(ids)
+    k = min(n_streams or auto_streams(n), n, container.MAX_STREAMS)
+    offsets, base, extra = _layout(n, k)
+    steps = base + (1 if extra else 0)
+    total = 1 << predictor.total_bits
+    encoders = [RangeEncoder() for _ in range(k)]
+    stats = Stats(container.MODE_MODEL, len(data), 0, n, k)
+    col = np.full(k, PAD, dtype=np.int64)
+
+    predictor.start(k)
+    for t in range(steps):
+        active = k if t < base else extra
+        col[:active] = ids[offsets[:active] + t]
+        col[active:] = PAD
+        lo, hi, p = predictor.intervals(col)
+        for j in range(active):
+            encoders[j].encode(int(lo[j]), int(hi[j] - lo[j]), total)
+        freq = (hi - lo)[:active]
+        stats.coded_bits += float(np.sum(np.log2(total / freq)))
+        pa = p[:active]
+        stats.ideal_bits += float(-np.sum(np.log2(pa))) if np.all(pa > 0) else math.inf
+        if t + 1 < steps:
+            predictor.advance(col)   # the decoder skips the same final advance
+        if progress and (t % PROGRESS_EVERY == 0 or t + 1 == steps):
+            progress(min(n, (t + 1) * k), n)
+
+    payload = container.join_streams([e.finish() for e in encoders])
+    if len(payload) >= len(data):
+        return _stored(data, sha, stats)
+    header = Header(container.MODE_MODEL, len(data), sha, predictor.total_bits, n, predictor.ctx_window,
+                    predictor.threads, predictor.device, predictor.dtype, k, predictor.spec,
+                    predictor.fingerprint, tok.fingerprint)
+    blob = container.pack(header, payload)
+    stats.compressed_len = len(blob)
+    return blob, stats
+
+
+def decompress(blob: bytes, predictor: Predictor | None = None,
+               progress: Progress | None = None) -> bytes:
+    h, payload = container.unpack(blob)
+    if h.mode == container.MODE_STORED:
+        data = payload
+    else:
+        streams = container.split_streams(h, payload)
+        if predictor is None:
+            try:
+                predictor = build_predictor(h.spec, h.ctx_window, h.threads, h.device, h.dtype, h.total_bits)
+            except ValueError as e:
+                raise FormatError(f"cannot build predictor {h.spec!r} on {h.device}: {e}") from None
+        if (predictor.spec != h.spec or predictor.fingerprint != h.predictor_fp
+                or predictor.tokenizer.fingerprint != h.tokenizer_fp or predictor.total_bits != h.total_bits):
+            raise FormatError(f"file was compressed with a different model, settings, hardware or library "
+                              f"versions than this decompressor ({h.spec}, {h.device}, {h.dtype})")
+
+        n, k = h.n_symbols, h.n_streams
+        offsets, base, extra = _layout(n, k)
+        steps = base + (1 if extra else 0)
+        total = 1 << h.total_bits
+        decoders = [RangeDecoder(s) for s in streams]
+        ids = np.empty(n, dtype=np.int64)
+        targets = np.zeros(k, dtype=np.int64)
+
+        predictor.start(k)
+        for t in range(steps):
+            active = k if t < base else extra
+            for j in range(active):
+                targets[j] = decoders[j].decode_target(total)
+            targets[active:] = 0
+            sym, lo, hi = predictor.lookup(targets)
+            for j in range(active):
+                decoders[j].decode_update(int(lo[j]), int(hi[j] - lo[j]), total)
+            ids[offsets[:active] + t] = sym[:active]
+            sym = sym.copy()
+            sym[active:] = PAD
+            if t + 1 < steps:
+                predictor.advance(sym)
+            if progress and (t % PROGRESS_EVERY == 0 or t + 1 == steps):
+                progress(min(n, (t + 1) * k), n)
+        data = predictor.tokenizer.decode(ids)
+
+    if len(data) != h.original_len or hashlib.sha256(data).digest() != h.original_sha256:
+        raise FormatError("decompressed data failed the integrity check (damaged file?)")
+    return data

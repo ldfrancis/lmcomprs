@@ -1,0 +1,82 @@
+
+# Text Compression with Language Models
+
+## Setup
+Virtual Environment Python 3.14.0
+
+```bash
+python3.14 -m venv venv
+source venv/bin/activate
+```
+
+Install PyTorch (CPU version)
+```bash
+pip install torch torchvision
+```
+For GPU support, follow the instructions on the [PyTorch website](https://pytorch.org/get-started/locally/) to install the appropriate version for your CUDA setup.
+
+Install Transformers library
+```bash
+pip install transformers
+```
+
+Or install the exact pinned versions. Files compressed with an LM only decompress with the same torch/transformers versions:
+```bash
+pip install -r requirements.txt
+```
+
+Download and verify the datasets (contract C1):
+```bash
+scripts/fetch_data.sh
+```
+
+## Usage
+
+### Compress and decompress
+
+```bash
+python -m lmc compress   [--model MODEL] [--ctx N] [--streams K] [--device D] [--dtype T] [--threads T] [--progress] <input> <output>
+python -m lmc decompress [--progress] <input> <output>
+```
+
+- `--model`: any Hugging Face causal LM with a byte-level BPE tokenizer (default `Qwen/Qwen3-0.6B-Base`), or `order0` for a fast LM-free model used to test the pipeline. Use base models: the chat-tuned `Qwen/Qwen3-0.6B` compresses about 15% worse.
+- `--ctx`: context window in tokens (default 2048). When it fills, each stream keeps its newest half and the KV cache is rebuilt.
+- `--streams`: the input is split into K independent chunks that are compressed in parallel, batched in one forward pass per step. `0` (default) picks up to 128 streams with at least 16,384 tokens each, so small inputs use a single stream.
+- `--device`: `auto` (default: CUDA if available, else CPU), `cpu`, `cuda` or `mps`.
+- `--dtype`: `bfloat16` (default), `float32` or `float16`. bf16 compresses as well as fp32 and is much faster on GPUs.
+- `--threads`: CPU threads (default 8).
+- Exit code 0 on success, non-zero on any error, with a message on stderr.
+- Output from enwik8/enwik9 must go under `data/outputs/compression/<dataset>/<run-id>/` (contract C2). The CLI refuses to write anywhere else in `data/`.
+- LM-mode files decompress only on the same machine type (same GPU or CPU), with the same model, settings and library versions. The file header records all of these, and `decompress` refuses a mismatch.
+- `--sfx` (self-extracting archive) is not implemented yet.
+
+**Memory:** the KV cache needs `2 × layers × KV heads × head dim × bytes` per token per stream. For Qwen3-0.6B in bf16 that's 112 MB per stream at 1,024 tokens, so 128 streams at `--ctx 2048` use about 29 GB (fits an L40/A100, not a laptop). Reduce `--streams` or `--ctx` on smaller GPUs.
+
+### Full-dataset baseline
+
+```bash
+python scripts/run_baseline.py enwik8 --model Qwen/Qwen3-0.6B-Base --ctx 2048 --streams 128 --device cuda
+```
+
+This compresses the dataset, decompresses it in a separate process, and checks the restored file's size, MD5 and SHA-1 against the data contract. It logs size, bpb, times, peak memory and machine info to `results/lm_baseline.jsonl`. Options after the dataset name are passed to `lmc compress`. On an L40 (128 streams, `--ctx 2048`, ~2,160 tok/s) this takes about 3.5 hours per direction for enwik8.
+
+### Benchmark on an enwik8 prefix
+
+```bash
+python scripts/bench_lm.py --model Qwen/Qwen3-0.6B-Base --bytes 100000 --ctx 2048 --device cuda
+```
+
+This compresses the first `--bytes` bytes of enwik8, checks the round trip, and appends bpb, coder overhead, speed, peak memory and gzip/bzip2/xz baselines to `results/lm_baseline.jsonl`.
+
+### Code layout (`lmc/`)
+
+| Module | Role |
+| --- | --- |
+| `coder.py` | Integer range coder (56-bit range, works with any alphabet size) |
+| `freqs.py` | Model probabilities to integer frequencies (total 2^28, minimum 1 per symbol) |
+| `tokenizer.py` | Lossless byte-level BPE wrapper (no normalizer, no special tokens) |
+| `predictors/` | Batched `Predictor` interface, `order0`, and `hf_causal` (any HF causal LM, quantization on the device) |
+| `container.py` | File header (format v2: streams, device, dtype), CRCs and SHA-256 integrity checks |
+| `codec.py` | `compress()` / `decompress()` over K lockstep streams, one range coder each |
+| `datasets.py` | Dataset verification (C1, C3) and output-location rules (C2) |
+| `cli.py` | Command-line interface |

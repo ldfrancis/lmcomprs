@@ -2,4 +2,4 @@ venv/
 data/
 __pycache__/
 results/
-TESTS.md
+.pytest_cache/

@@ -76,18 +76,19 @@ The project uses two languages, each for a different stage:
 
 ## Tests
 
-All tests live in the `tests/` folder and are written by the author.
+All tests live in the `tests/` folder: Python tests in `tests/python/` (pytest) and C/C++ tests in `tests/cc/`. [TESTS.md](TESTS.md) maps each requirement to its tests and explains how to run them.
 
-- **Ownership:** the author writes and maintains every test. Write access to `tests/` is reserved for the author only.
-- **Agent restrictions:** the agent must not create, modify, rename or delete anything in `tests/`. This includes changes made to get a failing test to pass: if a test fails, the agent fixes the compressor or raises the issue with the author, and never edits the test.
-- **Agent role:** the agent may read and run the tests, and may discuss them with the author. It can suggest which tests to include and how to write them, and point out gaps or mistakes in existing tests. Any suggestion is applied by the author. 
-- **Coverage:** the tests check requirements R1–R8, as described in [TESTS.md](TESTS.md).
+- **Ownership:** the agent writes and maintains the tests, and the author reviews them. The author can add, change or remove any test at any time.
+- **Changing tests:** tests may be added or made stricter at any time. A test must never be weakened, skipped or deleted to make a failing test pass: the agent fixes the compressor instead, or raises the issue with the author, who decides. Any change that loosens a test must be approved by the author and explained in TESTS.md.
+- **Running tests:** the fast suite (`python -m pytest`) runs after every code change. The model and GPU suites (`-m lm`, `-m gpu`) run before any full enwik8 or enwik9 run.
+- **Coverage:** the tests check requirements R1–R8 and data contracts C1–C3, as described in [TESTS.md](TESTS.md). Requirements that aren't implemented yet are tested as strict expected failures, so they report as soon as the feature works.
+- **Checking the tests:** when a test is added, it should be shown to fail on a planted bug where practical, and the result recorded in TESTS.md.
 
 ## Acceptance criteria
 
 The compressor is accepted when:
 
-1. R1–R8 pass in [TESTS.md](TESTS.md).
+1. All tests for R1–R8 in [TESTS.md](TESTS.md) pass, with no expected failures left.
 2. Round trips on enwik8 and enwik9, through both `decompress` and the self-extracting archive, reproduce the exact original files, confirmed by checksum.
 3. All metrics above are recorded for both files.
 4. Each run stays within the limits above.

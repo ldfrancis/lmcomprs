@@ -80,3 +80,13 @@ This compresses the first `--bytes` bytes of enwik8, checks the round trip, and 
 | `codec.py` | `compress()` / `decompress()` over K lockstep streams, one range coder each |
 | `datasets.py` | Dataset verification (C1, C3) and output-location rules (C2) |
 | `cli.py` | Command-line interface |
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest            # fast suite (~10 s): coder, format, round trips, corrupt input, CLI, data rules
+python -m pytest -m lm      # model suite on CPU (needs a cached Hugging Face model)
+python -m pytest -m gpu     # GPU suite (needs CUDA)
+```
+
+[TESTS.md](TESTS.md) maps each requirement (R1–R8) and data contract (C1–C3) to its tests.

@@ -84,11 +84,19 @@ def decompressor_size(spec: str, work_dir: Path) -> dict:
     source plus the model's files (weights, config, tokenizer), raw and zipped (deflate -9).
     The compressor is the same program, so it has the same size."""
     files = sorted((ROOT / "lmc").rglob("*.py"))
+    snap = None
     if spec.startswith("hf:"):
-        from huggingface_hub import snapshot_download
+        name = spec[3:]
+        local = Path(name) if Path(name).is_absolute() else ROOT / name
+        if local.is_dir():
+            snap = local
+        else:
+            from huggingface_hub import snapshot_download
 
-        snap = Path(snapshot_download(spec[3:], local_files_only=True))
-        files += sorted(p for p in snap.rglob("*") if p.is_file() and not p.name.startswith("."))
+            snap = Path(snapshot_download(name, local_files_only=True))
+        # Only what the decompressor loads: weights, configs, tokenizer (not training records).
+        files += sorted(p for p in snap.rglob("*") if p.is_file() and not p.name.startswith(".")
+                        and p.name != "run_meta.json")
     raw = sum(p.stat().st_size for p in files)
     zpath = work_dir / "decompressor.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:

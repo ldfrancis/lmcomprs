@@ -36,6 +36,34 @@
 - **Classification:** Public. Same rules as enwik9: use for testing only, not for tuning. Results on splits are for testing only. Final reported results use the full enwik9 file.
 - **Prompt rule:** Same as enwik9.
 
+### FineWeb-Edu (training only)
+
+- **Provenance:**
+  - **Source:** Hugging Face dataset `HuggingFaceFW/fineweb-edu`, subset `sample/10BT`: 14 Parquet shards, 28.5 GB, about 10B tokens of English web pages from Common Crawl, filtered for educational quality.
+  - **Version:** repository revision `87f09149ef47`. Shards are downloaded at that revision, so the data cannot change underneath a run. Date downloaded: recorded in `data/raw/fineweb-edu/SHA256SUMS`.
+  - **License:** ODC-By 1.0, plus the Common Crawl terms of use. Attribution applies to any redistributed derivative.
+- **Integrity:** the size and SHA-256 of each downloaded shard are recorded in `data/raw/fineweb-edu/SHA256SUMS` and checked before use.
+- **Schema:** Parquet rows with `text`, `url` and metadata columns. Only `text` and `url` are used: `url` for filtering (C4.2), `text` as training input.
+- **Derived data:** filtered documents tokenized with the student's vocabulary and packed into fixed-length sequences, in `data/train/fineweb-edu/`. Recreated from the shards by a script in the repo.
+- **Allowed paths:** `data/raw/fineweb-edu/` (downloaded shards, read-only after verification) and `data/train/fineweb-edu/` (derived). Never committed to git.
+- **Classification:** Public. Use for training models and choosing their vocabulary only. Never used to report compression results.
+- **Prompt rule:** short excerpts may go into AI prompts. Never paste whole shards.
+
+### Wikipedia XML dump 2026-11-01 (training only)
+
+- **Provenance:**
+  - **Source:** Wikimedia dump of 2026-11-01, `https://dumps.wikimedia.org/enwiki/20261101/`, multistream articles dump (27.0 GB in 71 part files, each covering a range of page IDs).
+  - **Used for training (corpus `wikipedia-tail`):** the two part files with the newest pages, `…multistream27.xml-p81975910p83475909.bz2` and `…multistream27.xml-p83475910p84714711.bz2` (page IDs 81,975,910–84,714,711, 795 MB). enwik's articles are among the oldest pages (lowest IDs), so these parts hold almost none of them; any page whose title matches an enwik8 or enwik9 page is removed as well (C4.2).
+  - **Retired (corpus `wikipedia`):** the first 700 MB of the dump, used only to train `student-1B`. It holds the oldest pages, so it overlaps enwik heavily (69% of enwik8's articles, 42% of enwik9's, by title). Results from `student-1B` must say so.
+  - **License:** CC BY-SA 4.0 and GFDL. Attribution and share-alike apply to any redistributed derivative.
+- **Integrity:** part files are checked against Wikimedia's published size and SHA-1 (`dumpstatus.json`) when downloaded; their SHA-256 (and the prefix's) are recorded in `data/raw/wikipedia/SHA256SUMS` and checked before use.
+- **Schema:** raw MediaWiki XML (`<page>`, `<title>`, `<revision>`, `<text>` with wiki markup), the same format as enwik8/enwik9 but a newer schema version. Each `<page>…</page>` is one document.
+- **Overlap check:** `scripts/check_wiki_overlap.py` reports title matches and shared 8-word sequences with enwik8/enwik9 for each corpus; the report is kept with the training data.
+- **Derived data:** documents tokenized with the student's vocabulary in `data/train/<corpus>/`, recreated by a script in the repo.
+- **Allowed paths:** `data/raw/wikipedia/` (downloads, read-only after verification) and `data/train/wikipedia*/` (derived). Never committed to git.
+- **Classification:** Public. Use for training models and choosing their vocabulary only. Never used to report compression results.
+- **Prompt rule:** short excerpts may go into AI prompts. Never paste large parts.
+
 ## Data Contracts
 - Data Contract C1:
   - **Applies to:** enwik9 and enwik8
@@ -66,3 +94,11 @@
     4. Never write to a split after it is created, and never commit splits, `MD5SUMS` or `SHA1SUMS` to git.
     5. Use splits for testing only, not for tuning or model training. Final enwik9 results are reported on the full file only.
     6. Follow the enwik9 prompt rule.
+
+- Data Contract C4:
+  - **Applies to:** all data used to train or fit models (weights, vocabularies, any learned statistics): currently FineWeb-Edu and the Wikipedia XML dump 2026-11-01 (tail parts; the prefix is retired).
+  - **Requirements:**
+    1. Train only on datasets listed in this contract as training data. Never train on enwik8, enwik9 or the enwik9 splits, and never use them to choose a model's vocabulary (C1.4). enwik8 may be used to evaluate checkpoints (tuning), as the spec allows.
+    2. Keep enwik's articles out of training. Web data (FineWeb-Edu): remove documents whose URL is on a Wikipedia domain (`wikipedia.org`). Wikipedia data: use only dump parts beyond enwik's pages, and remove every page whose title matches an enwik8 or enwik9 page. enwik8/enwik9 may be read for this filter and for overlap checks only. Any result from a model trained on overlapping Wikipedia data (the retired prefix) must say so.
+    3. For each training run, record the shards used, the filter, the number of documents and tokens, and the tokenizer, so the run can be reproduced.
+    4. Trained models and tokenizers are written under `models/`. Training data, derived data and models are never committed to git.

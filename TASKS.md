@@ -83,6 +83,34 @@ A reference baseline that measures how far a pretrained LM (Qwen3-0.6B first, sm
 - [x] **T3A.12** enwik8 baseline with Qwen3-0.6B-Base (`scripts/run_baseline.py`, W=2048, 256 streams, bf16, static cache) on an H100 PCIe: 10,196,400 bytes = 0.8157 bpb, round trip verified (C1). 1.35 h each way, 65 GB GPU. Decompressor (code + model) 950.6 MB zipped. Run 20261127-101945, in `results/lm_baseline.jsonl`.
 - [ ] **T3A.13** (Depends on T3A.12) enwik9 baseline, final results only (C1). 290.3M tokens: ~14 h per direction on one H100 PCIe at W=2048.
 
+## 3B. Smaller model: structured dynamic sparse training with distillation
+
+Goal: a ~100M-parameter dense student, trained from Qwen3-0.6B-Base by SRigL-style dynamic structured sparsity with a distillation loss, small enough to make the total size (compressed file + decompressor) competitive, especially on enwik9.
+
+**Design decisions**
+- **Target:** 99.5M parameters, all 28 layers kept: width 512 (from 1,024), MLP 1,408 (from 3,072), 2 KV groups = 4 query + 2 KV heads (from 16 + 8), vocabulary 32,768 (from 151,643). Width-only pruning fits unit-level prune/regrow better than removing layers.
+- **Units and gates:** hidden channels (global), MLP neurons and KV groups (per layer), each with a 0/1 gate. RMSNorm averages over active channels only, so the gated model equals the compacted dense model exactly (tested).
+- **SRigL-style schedule:** cubic density schedule from dense to the target; every few steps drop the lowest-scoring active units and regrow the best inactive ones (cosine-decayed regrowth fraction). Scores are |dL/dgate|. Every layer keeps the same counts, so the result is a standard Qwen3 shape.
+- **Loss:** KL divergence from the teacher over the kept vocabulary (renormalised), plus optional cross-entropy.
+- **Vocabulary:** fixed before training (`vocab-32k-sym`): all 256 bytes, all 5,790 ASCII symbol/whitespace tokens (a data-independent rule, for wiki/XML markup), then the most frequent tokens on FineWeb-Edu + Wikipedia, each with the tokens it is merged from. On enwik8 it needs only 5.6% more tokens than the full vocabulary (the FineWeb-only 32k vocabulary needed 22% more).
+- **Data:** FineWeb-Edu `sample/10BT` (Wikipedia URLs removed) and a 700 MB prefix of the 2026-11-01 Wikipedia XML dump, sampled 50/50 (C4). Models trained on the Wikipedia dump must be labelled as such (overlap with enwik).
+- **Two phases:** gated full-size student while masks change; once they are final, the student is compacted and distillation continues on the dense 99M model (~2x faster, identical outputs at the switch).
+
+**Tasks**
+- [x] **T3B.1** Data contract: FineWeb-Edu as training-only data, contract C4; SPEC scope.
+- [x] **T3B.2** `lmc/distill/vocab.py`: vocabulary pruning with merge closure; pruned tokenizer + student-to-teacher id map.
+- [x] **T3B.3** `lmc/distill/data.py`, `scripts/prepare_data.py`: pinned download with SHA-256s, Wikipedia filter, frequency counts, uint16 token files, stats (C4.3). 2 shards: 1.49B training tokens.
+- [x] **T3B.4** `lmc/distill/student.py`: gates, masked RMSNorm, vocabulary slicing, compaction to dense Qwen3.
+- [x] **T3B.5** `lmc/distill/dst.py`: SRigL-style structured prune/regrow scheduler.
+- [x] **T3B.6** `scripts/distill_train.py`: distillation loop with DST, evaluation (FineWeb val, enwik8 1 MB), checkpoints, compaction, export usable by `lmc --model`.
+- [x] **T3B.7** Tests in `tests/python/test_distill.py` (gated = compacted, scheduler, vocabulary pruning, lmc integration).
+- [x] **T3B.8** Pilot run (30M tokens, 114 steps) on the H100 PCIe: pipeline works end to end at ~19k tokens/s; 99.42M-parameter student saved and compacted exactly (masked = compacted bpb). Quality is low as expected for 30M tokens (enwik8 1.93 bpb, FineWeb val 1.44, teacher 0.80). Found and fixed: regrowth swapped back the whole inactive pool each update; now capped by the pool size (test added).
+- [x] **T3B.9** Vocabulary for enwik: author chose the ASCII symbol/whitespace rule within 32,768 tokens, plus the Wikipedia dump as training data (contract updated). `scripts/prepare_data.py` handles both corpora; 1.52B FineWeb-Edu + 0.96B Wikipedia tokens prepared.
+- [x] **T3B.10** 1B-token run on the H100 PCIe (`models/student-1B`): finished 2026-11-28 09:44 UTC. Loss KD only for steps 0–1199, then KD + 0.5·CE. Student: 99.42M parameters (width 512, MLP 1,408, 4/2 heads, 28 layers, 32k vocab), 199 MB in bf16. Evaluation bpb (teacher-forced, fresh 2,048-token windows): enwik8 first 1 MB 0.994 (teacher 0.801), Wikipedia val 0.887, FineWeb-Edu val 1.049. Trained on the Wikipedia dump (overlap with enwik, C4.2).
+- [x] **T3B.11** enwik8 round trip with the student on the H100 PCIe (1,024 streams, ctx 2048, bf16): 12,900,944 bytes = 1.0321 bpb, round trip verified (C1). 21 min each way (~22.3k tokens/s), 71 GB GPU. Decompressor 158.9 MB zipped; total 171.8 MB (Qwen3-0.6B-Base: 960.8 MB). Trained on the Wikipedia dump (overlap with enwik). Run 20261128-143036, in `results/lm_baseline.jsonl`.
+- [x] **T3B.12** Clean Wikipedia data: `student-1B` was trained on the dump's first 700 MB, which holds the oldest pages and so overlaps enwik (69% of enwik8's and 42% of enwik9's articles by title). Replaced by the two newest dump parts (page IDs 81,975,910–84,714,711, verified against Wikimedia's SHA-1s) minus 391 pages titled like enwik pages: 1.29B training tokens. `scripts/check_wiki_overlap.py`: 0 title matches and 0.007% of 8-word sequences shared with enwik8 (old prefix: 87% of pages, 1.63%). New vocabulary `vocab-32k-tail` from FineWeb-Edu + clean Wikipedia: enwik8 needs 28.31M tokens (old vocabulary 28.21M). Contract C4.2 and the dataset entry updated.
+- [ ] **T3B.13** Retrain the student on clean data (`--vocab models/vocab-32k-tail --corpora fineweb-edu=1,wikipedia-tail=1`), then repeat the enwik8 round trip; compare with `student-1B` to measure the effect of the overlap.
+
 ## 4. C/C++ implementation (deployment)
 
 - [ ] **T4.1** Port the arithmetic coder, bit-exact with the Python version. *(R1, R5)*

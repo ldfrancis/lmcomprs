@@ -9,6 +9,7 @@ Build a lossless compressor for English text that gets the best possible compres
 ## Scope
 
 - **In scope:** enwik8 and enwik9, as defined in [DATA_CONTRACT.md](DATA_CONTRACT.md).
+- **In scope, for training only:** FineWeb-Edu (`sample/10BT`) and part of the 2026-11-01 Wikipedia XML dump, used to train and distil smaller models and to choose their vocabulary. Never used to report compression results. enwik's articles are kept out of the training data (data contract C4).
 - **Out of scope (for now):** the Pile and any other dataset, until it is added to the data contract.
 - **Out of scope (for now):** non-text inputs. No effort is spent on detecting, modelling or round-tripping binary formats.
 

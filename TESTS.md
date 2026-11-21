@@ -32,6 +32,7 @@ python -m pytest -m ""                   # everything
 | [tests/python/test_self_contained.py](tests/python/test_self_contained.py) | What decompression reads (audited file opens and network calls) |
 | [tests/python/test_lm.py](tests/python/test_lm.py) | LM path: lossless tokenizer, separate-process round trips on CPU and GPU, setting mismatches |
 | [tests/python/test_sfx.py](tests/python/test_sfx.py) | Self-extracting archive (expected failures for now) |
+| [tests/python/test_distill.py](tests/python/test_distill.py) | Smaller-model training (TASKS 3B): a gated model equals its compacted dense model, saved models reload, gate gradients, vocabulary slicing, prune/regrow schedule, lossless vocabulary pruning, and a compacted student used as an `lmc` model |
 | `tests/cc/` | C/C++ tests: added with the C++ port (T4.x, T6.5) |
 
 ## Requirements to tests
@@ -55,6 +56,7 @@ python -m pytest -m ""                   # everything
 | **C1** Verification | enwik8/enwik9 are rejected unless size, MD5 and SHA-1 all match (wrong content, right size with wrong content); the real enwik8 passes. | `test_datasets.py::test_verify_*`; `conftest.py::enwik8_sample` |
 | **C2** Output location | Inside `data/`, only `data/outputs/compression/` is writable; output from a dataset must go under `data/outputs/compression/<dataset>/`; the CLI refuses to write into `data/canonical/` or `data/raw/`, and refuses dataset output elsewhere before reading the dataset. | `test_datasets.py::test_writes_inside_data_*`, `test_dataset_output_*`, `test_cli_refuses_*` |
 | **C3** Splits | Split names are recognised; a split is rejected when `MD5SUMS`/`SHA1SUMS` are missing. | `test_datasets.py::test_dataset_name`, `test_split_without_checksum_files_is_rejected` |
+| **C4** Training data | Vocabulary pruning keeps all 256 bytes and is lossless on every edge-case input; the student's tokens map to the same bytes in the teacher's vocabulary. (Download, Wikipedia filter and run records are in `scripts/prepare_data.py`; not unit-tested.) | `test_distill.py::test_vocab_pruning_*` |
 
 ## Known gaps
 

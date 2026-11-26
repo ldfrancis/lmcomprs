@@ -84,7 +84,10 @@ def _model_revision(model_name: str) -> str:
 class HFCausalLMPredictor:
     def __init__(self, model_name: str = DEFAULT_MODEL, ctx_window: int = DEFAULT_CTX_WINDOW,
                  threads: int = DEFAULT_THREADS, device: str = "cpu", dtype: str = DEFAULT_DTYPE,
-                 total_bits: int = DEFAULT_TOTAL_BITS) -> None:
+                 total_bits: int = DEFAULT_TOTAL_BITS, weights: bytes = b"") -> None:
+        """`weights`: model weights adapted at compression time (lmc.ttft blob), loaded
+        instead of the model's own weights; the model directory then only supplies the
+        config and tokenizer."""
         if ctx_window < MIN_CTX_WINDOW:
             raise ValueError(f"ctx_window must be at least {MIN_CTX_WINDOW}")
         if device not in DEVICES:
@@ -95,7 +98,7 @@ class HFCausalLMPredictor:
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # less fragmentation
         import torch
         import transformers
-        from transformers import AttentionInterface, AutoModelForCausalLM, AutoTokenizer, StaticCache
+        from transformers import AttentionInterface, AutoTokenizer, StaticCache
 
         if device == "cuda" and not torch.cuda.is_available():
             raise ValueError("CUDA is not available on this machine")
@@ -106,6 +109,7 @@ class HFCausalLMPredictor:
         self._torch = torch
 
         self.spec = "hf:" + model_name
+        self.model_name = model_name
         self.ctx_window, self.keep = ctx_window, ctx_window // 2
         self.threads, self.device, self.dtype, self.total_bits = threads, device, dtype, total_bits
 
@@ -115,9 +119,9 @@ class HFCausalLMPredictor:
         self._budget = (1 << total_bits) - self.vocab_size
         if self._budget <= 0:
             raise ValueError(f"{total_bits} frequency bits are too few for {self.vocab_size} tokens")
-        self.model = AutoModelForCausalLM.from_pretrained(model_name, dtype=getattr(torch, dtype)).to(device).eval()
         AttentionInterface.register(ATTENTION, _sliced_attention)
-        self.model.set_attn_implementation(ATTENTION)
+        self.weights = weights
+        self.model = self._load_model(weights)
         self._static_cache = StaticCache
         if self.model.config.vocab_size < self.vocab_size:
             raise ValueError("model output is smaller than the tokenizer vocabulary")
@@ -136,14 +140,63 @@ class HFCausalLMPredictor:
             hardware = f"{torch.cuda.get_device_name()} cuda={torch.version.cuda}"
         else:
             hardware = f"{platform.machine()} {platform.processor()}"
-        meta = {
+        self._meta = {
             "predictor_version": PREDICTOR_VERSION, "spec": self.spec, "revision": _model_revision(model_name),
             "ctx_window": ctx_window, "threads": threads, "device": device, "dtype": dtype,
             "hardware": hardware, "total_bits": total_bits, "start_id": self.start_id,
             "torch": torch.__version__, "transformers": transformers.__version__,
             "tokenizer": self.tokenizer.fingerprint.hex(),
         }
+        self._set_fingerprint()
+
+    def _set_fingerprint(self) -> None:
+        meta = dict(self._meta)
+        if self.weights:
+            meta["weights_sha256"] = hashlib.sha256(self.weights).hexdigest()
         self.fingerprint = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).digest()
+
+    def _load_model(self, weights: bytes):
+        """The coding model: the model's own weights, or adapted weights from a compressed file.
+        The encoder (after adapt) and the decoder both load adapted weights through this path."""
+        torch = self._torch
+        from transformers import AutoConfig, AutoModelForCausalLM
+
+        dtype = getattr(torch, self.dtype)
+        if not weights:
+            model = AutoModelForCausalLM.from_pretrained(self.model_name, dtype=dtype)
+        else:
+            from lmc.ttft import unpack_weights, untied
+
+            try:
+                state = unpack_weights(weights)
+            except Exception as e:
+                raise ValueError(f"damaged embedded model weights ({type(e).__name__})") from None
+            model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(self.model_name), dtype=dtype)
+            expected = model.state_dict()
+            tied = set(expected) - set(untied(expected))
+            if set(state) != set(expected) - tied or any(state[k].shape != expected[k].shape for k in state):
+                raise ValueError("embedded model weights do not fit this model")
+            model.load_state_dict(state, strict=False)
+        model = model.to(self.device).eval()
+        model.set_attn_implementation(ATTENTION)
+        return model
+
+    def adapt(self, ids: np.ndarray, cfg=None, log=None) -> dict:
+        """Test-time fine-tuning: fine-tune on `ids` (the file being compressed), then code
+        with the adapted weights, which the compressed file must carry (self.weights)."""
+        from lmc.ttft import TTFTConfig, finetune, pack_weights
+
+        cfg = cfg or TTFTConfig()
+        result = finetune(self.model_name, ids, self.start_id, self.vocab_size, self.device, cfg, log)
+        self.weights = pack_weights(result["state"], getattr(self._torch, self.dtype))
+        del self.model
+        if self.device == "cuda":
+            self._torch.cuda.empty_cache()
+        self.model = self._load_model(self.weights)
+        self._set_fingerprint()
+        stats = {**result["stats"], "weights_bytes": len(self.weights)}
+        self.ttft_stats = stats
+        return stats
 
     def start(self, n_streams: int) -> None:
         torch = self._torch

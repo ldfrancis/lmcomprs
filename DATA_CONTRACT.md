@@ -73,7 +73,7 @@
        - enwik8: size is 10^8 bytes, MD5 is `a1fa5ffddb56f4953e226637dabbb36a` and SHA-1 is `57b8363b814821dc9d47aa4d41f58733519076b2`.
     2. Never write to the raw file at data/enwik9 or data/enwik8.
     3. data/enwik9 and data/enwik8 must not be committed to git.
-    4. enwik9 and enwik8 must never be used for model training.
+    4. enwik9 and enwik8 must never be used for offline model training (pre-training, distillation, vocabulary selection). Test-time fine-tuning during compression is not offline training and is allowed under C4.5.
     5. Follow the prompt rule for short excerpts only.
 
 - Data Contract C2:
@@ -92,13 +92,18 @@
     2. Verify each split's size (10^8 bytes), MD5 and SHA-1 against `MD5SUMS` and `SHA1SUMS` before using it. `enwik9_0` must also match enwik8's MD5 and SHA-1.
     3. When the splits are joined in order (`enwik9_0` … `enwik9_9`), the result must be byte-identical to enwik9: 10^9 bytes with MD5 `e206c3450ac99950df65bf70ef61a12d` and SHA-1 `2996e86fb978f93cca8f566cc56998923e7fe581`. Check this when the splits are created, and the split set is invalid if the check fails.
     4. Never write to a split after it is created, and never commit splits, `MD5SUMS` or `SHA1SUMS` to git.
-    5. Use splits for testing only, not for tuning or model training. Final enwik9 results are reported on the full file only.
+    5. Use splits for testing only, not for tuning or offline model training (test-time fine-tuning as part of compressing a split is allowed, C4.5). Final enwik9 results are reported on the full file only.
     6. Follow the enwik9 prompt rule.
 
 - Data Contract C4:
   - **Applies to:** all data used to train or fit models (weights, vocabularies, any learned statistics): currently FineWeb-Edu and the Wikipedia XML dump 2026-11-01 (tail parts; the prefix is retired).
   - **Requirements:**
-    1. Train only on datasets listed in this contract as training data. Never train on enwik8, enwik9 or the enwik9 splits, and never use them to choose a model's vocabulary (C1.4). enwik8 may be used to evaluate checkpoints (tuning), as the spec allows.
+    1. Train only on datasets listed in this contract as training data. Never train offline on enwik8, enwik9 or the enwik9 splits, and never use them to choose a model's vocabulary (C1.4). The only exception is test-time fine-tuning (C4.5). enwik8 may be used to evaluate checkpoints (tuning), as the spec allows.
     2. Keep enwik's articles out of training. Web data (FineWeb-Edu): remove documents whose URL is on a Wikipedia domain (`wikipedia.org`). Wikipedia data: use only dump parts beyond enwik's pages, and remove every page whose title matches an enwik8 or enwik9 page. enwik8/enwik9 may be read for this filter and for overlap checks only. Any result from a model trained on overlapping Wikipedia data (the retired prefix) must say so.
     3. For each training run, record the shards used, the filter, the number of documents and tokens, and the tokenizer, so the run can be reproduced.
     4. Trained models and tokenizers are written under `models/`. Training data, derived data and models are never committed to git.
+    5. Test-time fine-tuning (TTFT) is allowed on any file being compressed, enwik8, enwik9 and the splits included. TTFT is part of compression, like the online model updates of adaptive compressors, and not offline training:
+        - It runs inside `lmc compress` on that file only, starting from a model trained under C4.1–C4.3. Its time counts as compression time.
+        - The adapted weights are written only into that file's compressed output, where they count toward the compressed size. They are never saved under `models/`, never reused for another file, and never used as a starting point for further training.
+        - Tuning TTFT settings (learning rate, epochs) on enwik8 is tuning and is allowed; enwik9 is not used for tuning (C1).
+        - Results must say that TTFT was used and give its settings.

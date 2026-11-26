@@ -80,7 +80,7 @@ A reference baseline that measures how far a pretrained LM (Qwen3-0.6B first, sm
 - [~] **T3A.9 (M5)** Batched streams on GPU (done), context-window and model comparison on enwik8 samples (done: Qwen3-0.6B-Base, Qwen3-0.6B, SmolLM2-135M, GPT-2, OPT-125M, Pythia-70M). Still to do: a keep-fraction option (e.g. 3/4) and a full bpb vs. speed vs. model-size table.
 - [ ] **T3A.10 (M6)** C++ port of coder, quantizer, container and tokenizer, bit-exact with Python on order-0 golden files; then a llama.cpp predictor. *(T4.1, T4.2, T4.5)*
 - [x] **T3A.11** Test cases for M1–M3: superseded by the test suite in section 6.
-- [x] **T3A.12** enwik8 baseline with Qwen3-0.6B-Base (`scripts/run_baseline.py`, W=2048, 256 streams, bf16, static cache) on an H100 PCIe: 10,196,400 bytes = 0.8157 bpb, round trip verified (C1). 1.35 h each way, 65 GB GPU. Decompressor (code + model) 950.6 MB zipped. Run 20261127-101945, in `results/lm_baseline.jsonl`.
+- [x] **T3A.12** enwik8 baseline with Qwen3-0.6B-Base (`scripts/run_baseline.py`, W=2048, 256 streams, bf16, static cache) on an H100 PCIe: 10,196,400 bytes = 0.8157 bpb, round trip verified (C1). 1.35 h each way, 65 GB GPU. Model 596,049,920 params = 1,192,099,840 B (16-bit); code, config and tokenizer 3,737,245 B zipped; total 1,206,033,485 B. Run 20261127-101945, in `results/lm_baseline.jsonl`.
 - [ ] **T3A.13** (Depends on T3A.12) enwik9 baseline, final results only (C1). 290.3M tokens: ~14 h per direction on one H100 PCIe at W=2048.
 
 ## 3B. Smaller model: structured dynamic sparse training with distillation
@@ -107,9 +107,43 @@ Goal: a ~100M-parameter dense student, trained from Qwen3-0.6B-Base by SRigL-sty
 - [x] **T3B.8** Pilot run (30M tokens, 114 steps) on the H100 PCIe: pipeline works end to end at ~19k tokens/s; 99.42M-parameter student saved and compacted exactly (masked = compacted bpb). Quality is low as expected for 30M tokens (enwik8 1.93 bpb, FineWeb val 1.44, teacher 0.80). Found and fixed: regrowth swapped back the whole inactive pool each update; now capped by the pool size (test added).
 - [x] **T3B.9** Vocabulary for enwik: author chose the ASCII symbol/whitespace rule within 32,768 tokens, plus the Wikipedia dump as training data (contract updated). `scripts/prepare_data.py` handles both corpora; 1.52B FineWeb-Edu + 0.96B Wikipedia tokens prepared.
 - [x] **T3B.10** 1B-token run on the H100 PCIe (`models/student-1B`): finished 2026-11-28 09:44 UTC. Loss KD only for steps 0–1199, then KD + 0.5·CE. Student: 99.42M parameters (width 512, MLP 1,408, 4/2 heads, 28 layers, 32k vocab), 199 MB in bf16. Evaluation bpb (teacher-forced, fresh 2,048-token windows): enwik8 first 1 MB 0.994 (teacher 0.801), Wikipedia val 0.887, FineWeb-Edu val 1.049. Trained on the Wikipedia dump (overlap with enwik, C4.2).
-- [x] **T3B.11** enwik8 round trip with the student on the H100 PCIe (1,024 streams, ctx 2048, bf16): 12,900,944 bytes = 1.0321 bpb, round trip verified (C1). 21 min each way (~22.3k tokens/s), 71 GB GPU. Decompressor 158.9 MB zipped; total 171.8 MB (Qwen3-0.6B-Base: 960.8 MB). Trained on the Wikipedia dump (overlap with enwik). Run 20261128-143036, in `results/lm_baseline.jsonl`.
+- [x] **T3B.11** enwik8 round trip with the student on the H100 PCIe (1,024 streams, ctx 2048, bf16): 12,900,944 bytes = 1.0321 bpb, round trip verified (C1). 21 min each way (~22.3k tokens/s), 71 GB GPU. Model 99,421,696 params = 198,843,392 B (16-bit); code, config and tokenizer 397,330 B zipped; total 212,141,666 B (Qwen3-0.6B-Base: 1,206,033,485 B). Trained on the Wikipedia dump (overlap with enwik). Run 20261128-143036, in `results/lm_baseline.jsonl`.
 - [x] **T3B.12** Clean Wikipedia data: `student-1B` was trained on the dump's first 700 MB, which holds the oldest pages and so overlaps enwik (69% of enwik8's and 42% of enwik9's articles by title). Replaced by the two newest dump parts (page IDs 81,975,910–84,714,711, verified against Wikimedia's SHA-1s) minus 391 pages titled like enwik pages: 1.29B training tokens. `scripts/check_wiki_overlap.py`: 0 title matches and 0.007% of 8-word sequences shared with enwik8 (old prefix: 87% of pages, 1.63%). New vocabulary `vocab-32k-tail` from FineWeb-Edu + clean Wikipedia: enwik8 needs 28.31M tokens (old vocabulary 28.21M). Contract C4.2 and the dataset entry updated.
 - [ ] **T3B.13** Retrain the student on clean data (`--vocab models/vocab-32k-tail --corpora fineweb-edu=1,wikipedia-tail=1`), then repeat the enwik8 round trip; compare with `student-1B` to measure the effect of the overlap.
+
+## 3C. Smaller models: distillation from scratch
+
+Goal: a size sweep of students trained from random initialisation by distillation from Qwen3-0.6B-Base, to find the best total size (compressed file + decompressor) on enwik8 and enwik9. Simpler and faster per token than the pruned approach (3B), and the only option for very small models.
+
+**Design decisions**
+- **Sizes and shapes** (`lmc/distill/shapes.py`, Qwen3 architecture, tied embeddings, one shared 8k vocabulary `vocab-8k-tail`): 100M (102.6M), 50M (49.3M), 10M (11.0M), 5M (5.5M), 1M (1.02M). A shared vocabulary lets all five train on the same batches; 8k is small enough for the 1M student.
+- **Training:** 1.25B tokens per student (sized to finish in ≤ 12 h on one H100), KD + 0.5·CE from step 0, 262k tokens per step, cosine schedule, peak learning rate by size (3e-4 to 2e-3). Clean data: FineWeb-Edu + Wikipedia tail, 50/50 (no enwik overlap, C4.2).
+- **One job:** all five students train in one process (`scripts/distill_scratch.py`); the teacher runs once per batch and each student learns from the same batch. ~31.5k tokens/s on the H100 PCIe.
+- **No pruned-start comparison** for now (author's choice).
+
+**Tasks**
+- [x] **T3C.1** `lmc/distill/common.py` (shared helpers), `lmc/distill/shapes.py`, `scripts/distill_scratch.py`; tests for shapes and the KD loss.
+- [x] **T3C.2** Vocabulary `vocab-8k-tail` (frequency only; the 5,790-token symbol rule does not fit) and tokenized corpora: 1.80B FineWeb-Edu + 1.42B Wikipedia tokens.
+- [x] **T3C.3** Training run on the H100 PCIe: all five students, 1.25B tokens each (4,768 steps), 2026-11-28 20:10 → 2026-11-29 07:15 UTC (11.1 h). Final enwik8 bpb (first 1 MB, teacher-forced; teacher 0.801): 100M 1.157, 50M 1.154, 10M 1.256, 5M 1.327, 1M 1.603. Models in `models/distill-<size>-1.25Btok/final` on the H100. (A first three-job plan with 32k/8k/4k vocabularies, ~40 h, was stopped after 10 minutes.)
+- [x] **T3C.4** enwik8 round trips on the H100 PCIe (1,024 streams, ctx 2048, bf16), all verified (C1), 2026-11-29 11:23–13:02 UTC. Coded text / model (parameters × 16 bits) / total (bytes; code, config and tokenizer add ~118,370 B zipped): 1M 20,707,463 / 2,043,776 / **22,869,604**; 5M 17,220,178 / 11,045,248 / 28,383,792; 10M 16,301,373 / 21,937,664 / 38,357,412; 50M 14,909,868 / 98,669,568 / 113,697,818; 100M 14,959,699 / 205,272,832 / 220,350,918. bpb 1.657 / 1.378 / 1.304 / 1.193 / 1.197. Speed 77k → 36k tokens/s (7–15 min per direction). Best enwik8 total: 1M. Results in `results/lm_baseline.jsonl`; curves in `results/distill-sweep-1.25Btok.svg`.
+- [ ] **T3C.5** Optional: multi-GPU (data-parallel) training for 8×H100 (~2–2.5 h per 1B tokens instead of ~12.5 h).
+
+## 3D. Test-time fine-tuning (TTFT) of the 1M student
+
+Goal: adapt the best-total model (1M, T3C.4) to the file being compressed. `lmc compress --ttft-epochs E` tokenizes the input, fine-tunes the pretrained model on it for E epochs, then codes the input with the fine-tuned model. Decompression uses the same fine-tuned model.
+
+**Design decisions**
+- **The fine-tuned weights travel in the compressed file** (container v3, weights section; bf16 safetensors, lzma, ~1.48 MB for the 1M model). The decoder can't fine-tune without the input, so it loads these weights instead. It needs only the model's config and tokenizer, so the pretrained weights leave the decompressor. Total = coded text + model (parameters × 16 bits; counted once, and the same as without TTFT) + zipped code, config and tokenizer.
+- **Objective:** cross-entropy over the codable vocabulary, which is what coding pays for; no teacher. Windows of 2048 tokens, each starting with the start token as the coder's streams do; 1 epoch = every token is a target once. 131k tokens per step, AdamW, 5% warm-up, cosine to 10%, gradient clipping 1.0, bf16 autocast. Fine-tuning time counts as compression time.
+- **Reproducibility:** only coding has to be deterministic. The encoder reloads the model from the packed weights through the decoder's code path, and the weights' hash is part of the fingerprint.
+- **Data contract:** TTFT on enwik is allowed by C4.5 (author's decision); offline training on enwik stays forbidden (C1.4, C4.1).
+- **Online adaptation** (encoder and decoder both update the model while coding, no stored weights) was considered and set aside: every training step would have to be bit-identical in two processes.
+
+**Tasks**
+- [x] **T3D.1** `lmc/ttft.py`, container v3 (v2 still read), `HFCausalLMPredictor.adapt()` and loading of embedded weights, `codec.compress(adapt=...)`, CLI `--ttft-epochs/--ttft-lr/--ttft-seq/--ttft-batch-tokens`, size accounting in `scripts/run_baseline.py` (model at parameters × 16 bits, counted once; `scripts/recount_totals.py` re-applies it to earlier records); tests in `tests/python/test_ttft.py`; contract C4.5.
+- [x] **T3D.2** Settings sweep on enwik8 (`scripts/ttft_sweep.py`, teacher-forced bpb over the whole file; base model 1.686). Best learning rate: 3e-3 for 1–2 epochs (1.477, 1.449), 1e-2 for 3 epochs (1.426). ~25 s per epoch on the H100 PCIe. Results in `results/ttft_sweep.jsonl`.
+- [x] **T3D.3** enwik8 round trips on the H100 PCIe (1,024 streams, ctx 2048, bf16), all verified (C1), 2026-11-29 14:39–15:25 UTC. Fine-tuning changes the weights' values, not the model's size, so only the coded text differs. Total = coded text + model (1,021,888 params × 2 B = 2,043,776 B) + code, config and tokenizer (118,365 B zipped). No TTFT: 20,707,463 → 22,869,604. 1 epoch, lr 3e-3: 18,224,204 → 20,386,345 (−10.9%). 2 epochs, lr 3e-3: 17,878,016 → 20,040,157 (−12.4%). 3 epochs, lr 1e-2: 17,612,801 → **19,774,942 (−13.5%)**. Compression 7.9–8.7 min (fine-tuning 31–92 s included), decompression ~7 min. Results in `results/lm_baseline.jsonl`.
+- [ ] **T3D.4** Optional: more epochs (gains are still ~1.4% per extra epoch at 3), and TTFT on the 5M student (its weights are ~5× larger, so it needs a bigger gain to pay off).
 
 ## 4. C/C++ implementation (deployment)
 
@@ -143,7 +177,7 @@ Goal: a ~100M-parameter dense student, trained from Qwen3-0.6B-Base by SRigL-sty
 
 ## 7. Benchmarking and metrics
 
-- [ ] **T7.1** Benchmark script: compressed size, bpb, total size (compressed + zipped decompressor), archive size, compress/decompress/extract time, peak memory, and machine info. *(Metrics)*
+- [ ] **T7.1** Benchmark script: compressed size, bpb, total size (coded text + model at 16 bits per parameter + zipped code), archive size, compress/decompress/extract time, peak memory, and machine info. *(Metrics)*
 - [ ] **T7.2** Results log: a table in `results/` per run, with the commit hash.
 - [ ] **T7.3** Measure baselines with gzip, bzip2, xz, zstd -19 (and cmix/paq8 if available) on enwik8, for comparison.
 - [ ] **T7.4** Run enwik8 round trips through `decompress` and the SFX, confirmed by checksum. *(Acceptance 2)*

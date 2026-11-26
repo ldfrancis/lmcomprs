@@ -1,16 +1,20 @@
-"""Compressed file format (little-endian), version 2.
+"""Compressed file format (little-endian), version 3.
 
     magic "LMCZ" | version u8 | mode u8 | total_bits u8 | reserved u8
     original_len u64 | original_sha256 [32]
     n_symbols u64 | ctx_window u32 | threads u16 | device u8 | dtype u8 | n_streams u32
     spec_len u16 | spec [spec_len]
     predictor_fp [32] | tokenizer_fp [32]
+    weights_len u64 | weights_crc32 u32                      (version 3 only)
     payload_len u64 | payload_crc32 u32 | header_crc32 u32 (over all preceding bytes)
-    payload [payload_len]
+    weights [weights_len] | payload [payload_len]
 
 Mode 0 stores the input unchanged. Mode 1 is range-coded with the predictor named
 by `spec`; its payload is n_streams u64 stream lengths followed by the streams.
-Every field is validated before decoding starts (R7).
+`weights` (may be empty) are model weights adapted to this file at compression time
+(test-time fine-tuning); the decoder loads them instead of the model's own weights.
+Version 2 files (no weights section) are still read. Every field is validated before
+decoding starts (R7).
 """
 
 import struct
@@ -18,7 +22,8 @@ import zlib
 from dataclasses import dataclass
 
 MAGIC = b"LMCZ"
-VERSION = 2
+VERSION = 3
+READ_VERSIONS = (2, 3)
 MODE_STORED = 0
 MODE_MODEL = 1
 MAX_ORIGINAL_LEN = 1 << 40
@@ -29,6 +34,7 @@ DTYPES = ("float32", "bfloat16", "float16")
 
 _HEAD = struct.Struct("<4sBBBBQ32sQIHBBIH")
 _TAIL = struct.Struct("<32s32sQII")
+_WEIGHTS = struct.Struct("<QI")
 
 
 class FormatError(Exception):
@@ -50,6 +56,7 @@ class Header:
     spec: str = ""
     predictor_fp: bytes = bytes(32)
     tokenizer_fp: bytes = bytes(32)
+    weights: bytes = b""
 
 
 def join_streams(streams: list[bytes]) -> bytes:
@@ -75,8 +82,9 @@ def pack(h: Header, payload: bytes) -> bytes:
     head = _HEAD.pack(MAGIC, VERSION, h.mode, h.total_bits, 0, h.original_len, h.original_sha256,
                       h.n_symbols, h.ctx_window, h.threads, DEVICES.index(h.device), DTYPES.index(h.dtype),
                       h.n_streams, len(spec))
-    body = head + spec + h.predictor_fp + h.tokenizer_fp + struct.pack("<QI", len(payload), zlib.crc32(payload))
-    return body + struct.pack("<I", zlib.crc32(body)) + payload
+    body = (head + spec + h.predictor_fp + h.tokenizer_fp + _WEIGHTS.pack(len(h.weights), zlib.crc32(h.weights))
+            + struct.pack("<QI", len(payload), zlib.crc32(payload)))
+    return body + struct.pack("<I", zlib.crc32(body)) + h.weights + payload
 
 
 def unpack(blob: bytes) -> tuple[Header, bytes]:
@@ -86,19 +94,25 @@ def unpack(blob: bytes) -> tuple[Header, bytes]:
      n_symbols, ctx_window, threads, device, dtype, n_streams, spec_len) = _HEAD.unpack_from(blob, 0)
     if magic != MAGIC:
         raise FormatError("not a compressed file (bad magic bytes)")
-    if version != VERSION:
+    if version not in READ_VERSIONS:
         raise FormatError(f"unsupported format version {version}")
-    if spec_len > MAX_SPEC_LEN or len(blob) < _HEAD.size + spec_len + _TAIL.size:
+    w_size = _WEIGHTS.size if version >= 3 else 0
+    if spec_len > MAX_SPEC_LEN or len(blob) < _HEAD.size + spec_len + _TAIL.size + w_size:
         raise FormatError("damaged header")
 
     off = _HEAD.size + spec_len
-    predictor_fp, tokenizer_fp, payload_len, payload_crc, header_crc = _TAIL.unpack_from(blob, off)
-    header_end = off + _TAIL.size
+    predictor_fp, tokenizer_fp = blob[off:off + 32], blob[off + 32:off + 64]
+    weights_len, weights_crc = _WEIGHTS.unpack_from(blob, off + 64) if w_size else (0, 0)
+    payload_len, payload_crc, header_crc = struct.unpack_from("<QII", blob, off + 64 + w_size)
+    header_end = off + _TAIL.size + w_size
     if zlib.crc32(blob[: header_end - 4]) != header_crc:
         raise FormatError("damaged header (CRC mismatch)")
-    if payload_len != len(blob) - header_end:
+    if weights_len + payload_len != len(blob) - header_end:
         raise FormatError("payload length does not match the file size (truncated or extended)")
-    payload = blob[header_end:]
+    weights = blob[header_end:header_end + weights_len]
+    if zlib.crc32(weights) != weights_crc:
+        raise FormatError("damaged model weights (CRC mismatch)")
+    payload = blob[header_end + weights_len:]
     if zlib.crc32(payload) != payload_crc:
         raise FormatError("damaged payload (CRC mismatch)")
 
@@ -109,7 +123,7 @@ def unpack(blob: bytes) -> tuple[Header, bytes]:
     if original_len > MAX_ORIGINAL_LEN or device >= len(DEVICES) or dtype >= len(DTYPES):
         raise FormatError("damaged header")
     if mode == MODE_STORED:
-        if payload_len != original_len:
+        if payload_len != original_len or weights_len:
             raise FormatError("damaged header (stored length)")
     elif mode == MODE_MODEL:
         if (not 0 < n_symbols <= original_len or not 9 <= total_bits <= 32 or not spec
@@ -119,5 +133,5 @@ def unpack(blob: bytes) -> tuple[Header, bytes]:
         raise FormatError(f"unknown mode {mode}")
 
     h = Header(mode, original_len, original_sha256, total_bits, n_symbols, ctx_window, threads,
-               DEVICES[device], DTYPES[dtype], n_streams, spec, predictor_fp, tokenizer_fp)
+               DEVICES[device], DTYPES[dtype], n_streams, spec, predictor_fp, tokenizer_fp, weights)
     return h, payload

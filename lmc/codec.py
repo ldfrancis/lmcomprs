@@ -21,6 +21,7 @@ from lmc.predictors import build_predictor
 from lmc.predictors.base import Predictor
 
 Progress = Callable[[int, int], None]
+Adapt = Callable[[Predictor, np.ndarray], object]
 PAD = 0                           # token fed to streams that have already finished
 MIN_AUTO_CHUNK = 16384            # auto mode: at least this many tokens per stream
 MAX_AUTO_STREAMS = 128
@@ -36,6 +37,7 @@ class Stats:
     n_streams: int = 0
     ideal_bits: float = 0.0   # -log2 of the model's probabilities, before quantisation
     coded_bits: float = 0.0   # -log2 of the quantised frequencies actually coded
+    weights_len: int = 0      # bytes of adapted model weights carried in the file (TTFT)
 
 
 def auto_streams(n_symbols: int, max_streams: int = MAX_AUTO_STREAMS) -> int:
@@ -59,9 +61,11 @@ def _stored(data: bytes, sha: bytes, stats: Stats | None = None) -> tuple[bytes,
 
 
 def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_streams: int = 0,
-             progress: Progress | None = None) -> tuple[bytes, Stats]:
+             progress: Progress | None = None, adapt: Adapt | None = None) -> tuple[bytes, Stats]:
     """`predictor` may be a zero-argument factory, so empty input never loads a model.
-    n_streams=0 picks the number of streams automatically."""
+    n_streams=0 picks the number of streams automatically. `adapt(predictor, ids)`, if
+    given, runs after tokenisation and before coding (test-time fine-tuning); any weights
+    it leaves in `predictor.weights` are stored in the file for the decoder."""
     sha = hashlib.sha256(data).digest()
     if not data:
         return _stored(data, sha)
@@ -77,13 +81,17 @@ def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_stre
     if not lossless:
         return _stored(data, sha)  # non-UTF-8 or otherwise not round-trippable: R2 fallback
 
+    if adapt is not None:
+        adapt(predictor, ids)
+    weights = getattr(predictor, "weights", b"")
+
     n = len(ids)
     k = min(n_streams or auto_streams(n), n, container.MAX_STREAMS)
     offsets, base, extra = _layout(n, k)
     steps = base + (1 if extra else 0)
     total = 1 << predictor.total_bits
     encoders = [RangeEncoder() for _ in range(k)]
-    stats = Stats(container.MODE_MODEL, len(data), 0, n, k)
+    stats = Stats(container.MODE_MODEL, len(data), 0, n, k, weights_len=len(weights))
     col = np.full(k, PAD, dtype=np.int64)
 
     predictor.start(k)
@@ -104,11 +112,11 @@ def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_stre
             progress(min(n, (t + 1) * k), n)
 
     payload = container.join_streams([e.finish() for e in encoders])
-    if len(payload) >= len(data):
+    if len(weights) + len(payload) >= len(data):
         return _stored(data, sha, stats)
     header = Header(container.MODE_MODEL, len(data), sha, predictor.total_bits, n, predictor.ctx_window,
                     predictor.threads, predictor.device, predictor.dtype, k, predictor.spec,
-                    predictor.fingerprint, tok.fingerprint)
+                    predictor.fingerprint, tok.fingerprint, weights)
     blob = container.pack(header, payload)
     stats.compressed_len = len(blob)
     return blob, stats
@@ -123,7 +131,8 @@ def decompress(blob: bytes, predictor: Predictor | None = None,
         streams = container.split_streams(h, payload)
         if predictor is None:
             try:
-                predictor = build_predictor(h.spec, h.ctx_window, h.threads, h.device, h.dtype, h.total_bits)
+                predictor = build_predictor(h.spec, h.ctx_window, h.threads, h.device, h.dtype, h.total_bits,
+                                            h.weights)
             except ValueError as e:
                 raise FormatError(f"cannot build predictor {h.spec!r} on {h.device}: {e}") from None
         if (predictor.spec != h.spec or predictor.fingerprint != h.predictor_fp

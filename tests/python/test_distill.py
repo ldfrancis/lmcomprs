@@ -323,3 +323,29 @@ def test_wiki_title_filter_removes_enwik_articles(tmp_path):
     docs = [d for b in iter_wiki_files(files, stats, exclude_titles={"Anarchism", "Autism"}, batch_pages=1) for d in b]
     assert [d.split("<title>")[1].split("</title>")[0] for d in docs] == ["New article 2026", "Another new one"]
     assert stats["wiki_pages_excluded_enwik_title"] == 2 and stats["wiki_pages"] == 4
+
+
+@pytest.mark.parametrize("name", ["100M", "50M", "10M", "5M", "1M"])
+def test_student_shapes_build_and_match_targets(name):
+    """Each preset builds a valid Qwen3 whose parameter count matches the formula and target."""
+    from transformers import AutoModelForCausalLM
+
+    from lmc.distill.shapes import SHAPES
+
+    shape = SHAPES[name]
+    m = AutoModelForCausalLM.from_config(shape.config(eot_id=shape.vocab_size), dtype=torch.float32)
+    n = sum(p.numel() for p in m.parameters())
+    assert n == shape.params()
+    target = float(name[:-1]) * 1e6
+    assert 0.9 * target <= n <= 1.2 * target
+    assert m.config.vocab_size >= shape.vocab_size + 1 and m.config.tie_word_embeddings
+    with torch.no_grad():
+        assert m(torch.tensor([[0, 1, 2]])).logits.shape[-1] == shape.padded_vocab()
+
+
+def test_kd_loss_is_zero_for_identical_distributions_and_positive_otherwise():
+    from lmc.distill.common import kd_loss
+
+    a = torch.randn(2, 5, 50)
+    assert kd_loss(a, a, 1.0).abs() < 1e-6
+    assert kd_loss(a, torch.randn(2, 5, 50), 1.0) > 0

@@ -1,6 +1,7 @@
 """Command-line interface.
 
-    python -m lmc compress   [--model M] [--ctx N] [--streams K] [--device D] [--dtype T] [--progress] <input> <output>
+    python -m lmc compress   [--model M] [--ctx N] [--streams K] [--device D] [--dtype T]
+                             [--ttft-epochs E [--ttft-lr LR]] [--progress] <input> <output>
     python -m lmc decompress [--progress] <input> <output>
 
 Exit code 0 on success, non-zero on any error (message on stderr).
@@ -18,7 +19,9 @@ from lmc.container import FormatError
 from lmc.datasets import DatasetError, check_output_path, dataset_name, verify_dataset
 from lmc.predictors import (DEFAULT_CTX_WINDOW, DEFAULT_DTYPE, DEFAULT_MODEL, DEFAULT_THREADS, DEVICES, DTYPES,
                             build_predictor, normalize_spec)
+from lmc.ttft import TTFTConfig
 
+TTFT_DEFAULTS = TTFTConfig()
 LOG_EVERY_S = 60  # progress line interval when stderr is not a terminal (log files)
 
 
@@ -75,6 +78,8 @@ def cmd_compress(args) -> None:
         raise UsageError("--threads must be at least 1")
     if args.streams < 0:
         raise UsageError("--streams must be 0 (auto) or positive")
+    if args.ttft_epochs < 0 or args.ttft_lr <= 0 or args.ttft_seq < 2 or args.ttft_batch_tokens < 1:
+        raise UsageError("--ttft-epochs must be >= 0; --ttft-lr, --ttft-seq and --ttft-batch-tokens positive")
     _check_paths(args)
     name = dataset_name(args.input)
     check_output_path(args.output, name)
@@ -83,16 +88,26 @@ def cmd_compress(args) -> None:
         verify_dataset(name, data)
 
     spec = normalize_spec(args.model)
+    if args.ttft_epochs and not spec.startswith("hf:"):
+        raise UsageError("--ttft-epochs needs a Hugging Face model")
     factory = lambda: build_predictor(spec, args.ctx, args.threads, args.device, args.dtype)  # noqa: E731
+    adapt = None
+    if args.ttft_epochs:
+        cfg = TTFTConfig(epochs=args.ttft_epochs, lr=args.ttft_lr, seq=args.ttft_seq,
+                         batch_tokens=args.ttft_batch_tokens)
+        log = (lambda m: print(m, file=sys.stderr, flush=True)) if args.progress else None
+        adapt = lambda pred, ids: pred.adapt(ids, cfg, log)  # noqa: E731
     t = time.monotonic()
     blob, stats = codec.compress(data, factory, n_streams=args.streams,
-                                 progress=_progress("compress") if args.progress else None)
+                                 progress=_progress("compress") if args.progress else None, adapt=adapt)
     _write_atomic(args.output, blob)
     if args.progress:
         n = max(stats.original_len, 1)
         print(f"{stats.original_len} -> {stats.compressed_len} bytes = {8 * stats.compressed_len / n:.4f} bpb "
               f"(model {stats.ideal_bits / n:.4f} bits/byte, {stats.n_symbols} symbols, "
-              f"{stats.n_streams} streams, {time.monotonic() - t:.0f}s)", file=sys.stderr)
+              f"{stats.n_streams} streams, {time.monotonic() - t:.0f}s"
+              + (f", includes {stats.weights_len} bytes of fine-tuned weights" if stats.weights_len else "")
+              + ")", file=sys.stderr)
 
 
 def cmd_decompress(args) -> None:
@@ -127,6 +142,15 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"model weight precision (default: {DEFAULT_DTYPE})")
     c.add_argument("--threads", type=int, default=DEFAULT_THREADS,
                    help=f"CPU threads; part of the format, decompression reuses it (default: {DEFAULT_THREADS})")
+    c.add_argument("--ttft-epochs", type=float, default=0,
+                   help="test-time fine-tuning: fine-tune the model on the input for this many epochs before "
+                        "coding; the fine-tuned weights are stored in the output (default: 0 = off)")
+    c.add_argument("--ttft-lr", type=float, default=TTFT_DEFAULTS.lr,
+                   help=f"peak fine-tuning learning rate (default: {TTFT_DEFAULTS.lr:g})")
+    c.add_argument("--ttft-seq", type=int, default=TTFT_DEFAULTS.seq,
+                   help=f"fine-tuning window in tokens (default: {TTFT_DEFAULTS.seq})")
+    c.add_argument("--ttft-batch-tokens", type=int, default=TTFT_DEFAULTS.batch_tokens,
+                   help=f"tokens per fine-tuning step (default: {TTFT_DEFAULTS.batch_tokens})")
     c.add_argument("--sfx", action="store_true", help="write a self-extracting archive (not implemented yet)")
     c.add_argument("--progress", action="store_true", help="report progress on stderr")
     c.set_defaults(func=cmd_compress)

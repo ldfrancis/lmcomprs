@@ -79,34 +79,65 @@ class GpuMonitor:
         return {"peak_gpu_mem_gb": round(self.peak_mb / 1024, 1), "mean_gpu_util_pct": round(sum(self.util) / len(self.util))}
 
 
+MODEL_BYTES_PER_PARAM = 2  # model size = parameters x 16 bits, not zipped
+
+
+def model_dir(spec: str) -> Path | None:
+    if not spec.startswith("hf:"):
+        return None
+    name = spec[3:]
+    local = Path(name) if Path(name).is_absolute() else ROOT / name
+    if local.is_dir():
+        return local
+    from huggingface_hub import snapshot_download
+
+    return Path(snapshot_download(name, local_files_only=True))
+
+
+def count_params(snap: Path) -> int:
+    """Parameters stored in the model's safetensors files (tied tensors are stored once)."""
+    import json as _json
+    import math
+    import struct as _struct
+
+    n = 0
+    for f in sorted(snap.glob("*.safetensors")):
+        with f.open("rb") as fh:
+            header = _json.loads(fh.read(_struct.unpack("<Q", fh.read(8))[0]))
+        n += sum(math.prod(v["shape"]) for k, v in header.items() if k != "__metadata__")
+    return n
+
+
 def decompressor_size(spec: str, work_dir: Path) -> dict:
-    """Size of everything the decompressor needs besides Python/torch/transformers: the lmc
-    source plus the model's files (weights, config, tokenizer), raw and zipped (deflate -9).
+    """What the decompressor needs besides Python/torch/transformers, split in two:
+    - code: the lmc source plus the model's config and tokenizer, zipped (deflate -9);
+    - model: the weights at their exact size, parameters x 16 bits (never zipped).
     The compressor is the same program, so it has the same size."""
     files = sorted((ROOT / "lmc").rglob("*.py"))
-    snap = None
-    if spec.startswith("hf:"):
-        name = spec[3:]
-        local = Path(name) if Path(name).is_absolute() else ROOT / name
-        if local.is_dir():
-            snap = local
-        else:
-            from huggingface_hub import snapshot_download
-
-            snap = Path(snapshot_download(name, local_files_only=True))
-        # Only what the decompressor loads: weights, configs, tokenizer (not training records).
+    snap = model_dir(spec)
+    params = 0
+    if snap is not None:
+        params = count_params(snap)
         files += sorted(p for p in snap.rglob("*") if p.is_file() and not p.name.startswith(".")
-                        and p.name != "run_meta.json")
-    raw = sum(p.stat().st_size for p in files)
-    zpath = work_dir / "decompressor.zip"
+                        and p.name != "run_meta.json" and p.suffix not in (".safetensors", ".bin"))
+    zpath = work_dir / "decompressor_code.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in files:
             z.write(p.resolve(), p.relative_to(ROOT) if p.is_relative_to(ROOT) else f"model/{p.relative_to(snap)}")
-    zipped = zpath.stat().st_size
+    code = zpath.stat().st_size
     zpath.unlink()
-    return {"files": len(files), "raw_bytes": raw, "zipped_bytes": zipped,
-            "zip_tool": "python zipfile, deflate level 9 (reference zip tool still to be decided, T0.8)",
+    return {"code_files": len(files), "code_zipped_bytes": code, "model_params": params,
+            "model_bytes": params * MODEL_BYTES_PER_PARAM, "model_bytes_rule": "parameters x 16 bits, not zipped",
+            "code_zip_tool": "python zipfile, deflate level 9 (reference zip tool still to be decided, T0.8)",
             "excludes": "Python, torch, transformers and CUDA runtime libraries"}
+
+
+def size_report(blob_len: int, weights_len: int, dsize: dict) -> dict:
+    """Total = coded text + model + code. With test-time fine-tuning the fine-tuned weights
+    sit in the compressed file; they are the model, counted once at its exact size."""
+    coded = blob_len - weights_len
+    return {"coded_text_bytes": coded, "ttft_weights_in_file_bytes": weights_len,
+            "total_bytes": coded + dsize["model_bytes"] + dsize["code_zipped_bytes"]}
 
 
 def run_step(name: str, cmd: list[str], log: Path) -> tuple[float, float, dict | None]:
@@ -165,8 +196,8 @@ def main() -> int:
         "run_id": run_id, "commit": commit, "dataset": args.dataset, "round_trip_ok": ok,
         "model": h.spec, "ctx_window": h.ctx_window, "streams": h.n_streams, "device": h.device,
         "dtype": h.dtype, "total_bits": h.total_bits, "tokens": h.n_symbols,
-        "original_bytes": n, "compressed_bytes": len(blob), "bpb": round(8 * len(blob) / n, 5),
-        "decompressor": dsize, "total_bytes": len(blob) + dsize["zipped_bytes"],
+        "original_bytes": n, "compressed_bytes": len(blob), "bpb": round(8 * (len(blob) - len(h.weights)) / n, 5),
+        "decompressor": dsize, **size_report(len(blob), len(h.weights), dsize),
         "compress_s": round(c_wall), "decompress_s": round(d_wall),
         "compress_tokens_per_s": round(h.n_symbols / c_wall, 1),
         "decompress_tokens_per_s": round(h.n_symbols / d_wall, 1),

@@ -50,7 +50,10 @@ For each run on enwik8 or enwik9, record:
 
 - **Compressed size** in bytes.
 - **Bits per byte** = 8 × compressed size ÷ original size.
-- **Total size** = compressed size + size of the zipped decompressor. This is the main enwik9 score, as in the Hutter Prize.
+- **Total size** = coded text + model + zipped code. This is the main enwik9 score, as in the Hutter Prize.
+  - **Model:** the weights at their exact size, parameters × 16 bits (2 bytes per parameter), never zipped. Counted once, wherever the weights travel (in the decompressor, or in the compressed file after test-time fine-tuning).
+  - **Code:** the decompressor's code plus the model's config and tokenizer, zipped.
+  - **bpb** is the coded text alone: 8 × coded text bytes / original bytes.
 - **Archive size** = size of the self-extracting archive in bytes, for comparison with the total size.
 - **Compression, decompression and extraction time**, and **peak memory**.
 - The machine used (CPU, RAM, OS).

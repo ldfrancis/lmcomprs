@@ -35,7 +35,8 @@ scripts/fetch_data.sh
 ### Compress and decompress
 
 ```bash
-python -m lmc compress   [--model MODEL] [--ctx N] [--streams K] [--device D] [--dtype T] [--threads T] [--progress] <input> <output>
+python -m lmc compress   [--model MODEL] [--ctx N] [--streams K] [--device D] [--dtype T] [--threads T]
+                         [--ttft-epochs E [--ttft-lr LR]] [--progress] <input> <output>
 python -m lmc decompress [--progress] <input> <output>
 ```
 
@@ -45,6 +46,7 @@ python -m lmc decompress [--progress] <input> <output>
 - `--device`: `auto` (default: CUDA if available, else CPU), `cpu`, `cuda` or `mps`.
 - `--dtype`: `bfloat16` (default), `float32` or `float16`. bf16 compresses as well as fp32 and is much faster on GPUs.
 - `--threads`: CPU threads (default 8).
+- `--ttft-epochs`: test-time fine-tuning (default 0 = off). Before coding, the model is fine-tuned on the input itself for E epochs (cross-entropy, windows of `--ttft-seq` tokens, `--ttft-batch-tokens` tokens per step, peak learning rate `--ttft-lr`). The decoder can't repeat this without the input, so the fine-tuned weights (lzma-compressed safetensors in `--dtype`) are stored in the compressed file and count toward its size. `decompress` loads them instead of the model's own weights, so it needs only the model's config and tokenizer. Worth it only when the input is much larger than the model: on enwik8 with the 1M student, see TASKS 3D. Allowed on enwik by data contract C4.5.
 - Exit code 0 on success, non-zero on any error, with a message on stderr.
 - Output from enwik8/enwik9 must go under `data/outputs/compression/<dataset>/<run-id>/` (contract C2). The CLI refuses to write anywhere else in `data/`.
 - LM-mode files decompress only on the same machine type (same GPU or CPU), with the same model, settings and library versions. The file header records all of these, and `decompress` refuses a mismatch.
@@ -76,8 +78,9 @@ This compresses the first `--bytes` bytes of enwik8, checks the round trip, and 
 | `freqs.py` | Model probabilities to integer frequencies (total 2^28, minimum 1 per symbol) |
 | `tokenizer.py` | Lossless byte-level BPE wrapper (no normalizer, no special tokens) |
 | `predictors/` | Batched `Predictor` interface, `order0`, and `hf_causal` (any HF causal LM, quantization on the device) |
-| `container.py` | File header (format v2: streams, device, dtype), CRCs and SHA-256 integrity checks |
+| `container.py` | File header (format v3: streams, device, dtype, embedded fine-tuned weights; v2 still read), CRCs and SHA-256 integrity checks |
 | `codec.py` | `compress()` / `decompress()` over K lockstep streams, one range coder each |
+| `ttft.py` | Test-time fine-tuning on the input, and packing of the fine-tuned weights |
 | `datasets.py` | Dataset verification (C1, C3) and output-location rules (C2) |
 | `cli.py` | Command-line interface |
 ## Tests

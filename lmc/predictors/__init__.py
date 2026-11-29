@@ -8,7 +8,8 @@ from lmc.predictors.hf_causal import (DEFAULT_CTX_WINDOW, DEFAULT_DTYPE, DEFAULT
 
 def build_predictor(spec: str, ctx_window: int = DEFAULT_CTX_WINDOW, threads: int = DEFAULT_THREADS,
                     device: str = "cpu", dtype: str = DEFAULT_DTYPE,
-                    total_bits: int = DEFAULT_TOTAL_BITS, weights: bytes = b"") -> Predictor:
+                    total_bits: int = DEFAULT_TOTAL_BITS, weights: bytes = b"",
+                    softmax_dtype: str | None = None) -> Predictor:
     if spec == "order0":
         if weights:
             raise ValueError("order0 takes no model weights")
@@ -20,7 +21,7 @@ def build_predictor(spec: str, ctx_window: int = DEFAULT_CTX_WINDOW, threads: in
 
         return HFCausalLMPredictor(spec[3:], ctx_window=ctx_window, threads=threads,
                                    device=resolve_device(device), dtype=dtype, total_bits=total_bits,
-                                   weights=weights)
+                                   weights=weights, **({"softmax_dtype": softmax_dtype} if softmax_dtype else {}))
     raise ValueError(f"unknown predictor {spec!r}")
 
 

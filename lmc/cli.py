@@ -90,7 +90,8 @@ def cmd_compress(args) -> None:
     spec = normalize_spec(args.model)
     if args.ttft_epochs and not spec.startswith("hf:"):
         raise UsageError("--ttft-epochs needs a Hugging Face model")
-    factory = lambda: build_predictor(spec, args.ctx, args.threads, args.device, args.dtype)  # noqa: E731
+    factory = lambda: build_predictor(spec, args.ctx, args.threads, args.device, args.dtype,  # noqa: E731
+                                      softmax_dtype=args.softmax_dtype)
     adapt = None
     if args.ttft_epochs:
         cfg = TTFTConfig(epochs=args.ttft_epochs, lr=args.ttft_lr, seq=args.ttft_seq,
@@ -142,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
                    help=f"model weight precision (default: {DEFAULT_DTYPE})")
     c.add_argument("--threads", type=int, default=DEFAULT_THREADS,
                    help=f"CPU threads; part of the format, decompression reuses it (default: {DEFAULT_THREADS})")
+    c.add_argument("--softmax-dtype", default="float32", choices=("float32", "float64"),
+                   help="precision of the softmax that turns model scores into coding frequencies; float32 is "
+                        "faster, float64 was the default before (default: float32)")
     c.add_argument("--ttft-epochs", type=float, default=0,
                    help="test-time fine-tuning: fine-tune the model on the input for this many epochs before "
                         "coding; the fine-tuned weights are stored in the output (default: 0 = off)")

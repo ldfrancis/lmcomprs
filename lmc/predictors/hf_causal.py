@@ -10,7 +10,7 @@ The KV cache is preallocated (StaticCache, written in place) and attention reads
 only its filled slots, which is the same for every stream. On an L40 this is
 ~2x faster than a growing cache and gives bit-identical probabilities.
 
-Probabilities are quantised on the device (float64 softmax -> integer
+Probabilities are quantised on the device (float32 softmax -> integer
 frequencies totalling 2^total_bits, minimum 1), so only 3 integers per stream
 cross to the CPU each step.
 
@@ -36,7 +36,11 @@ DEFAULT_CTX_WINDOW = 2048
 DEFAULT_THREADS = 8
 DEFAULT_DTYPE = "bfloat16"
 MIN_CTX_WINDOW = 4
-PREDICTOR_VERSION = 3  # bump whenever a code change could alter predictions
+PREDICTOR_VERSION = 4  # bump whenever a code change could alter predictions
+# Softmax precision for quantisation. Version 4 uses float32 (faster); version 3 used float64
+# and is still decoded: the decoder picks whichever fingerprint the file carries.
+SOFTMAX_DTYPES = {"float32": 4, "float64": 3}
+DEFAULT_SOFTMAX_DTYPE = "float32"
 DEVICES = ("cpu", "cuda", "mps")
 DTYPES = ("float32", "bfloat16", "float16")
 ATTENTION = "lmc_sliced"
@@ -84,7 +88,8 @@ def _model_revision(model_name: str) -> str:
 class HFCausalLMPredictor:
     def __init__(self, model_name: str = DEFAULT_MODEL, ctx_window: int = DEFAULT_CTX_WINDOW,
                  threads: int = DEFAULT_THREADS, device: str = "cpu", dtype: str = DEFAULT_DTYPE,
-                 total_bits: int = DEFAULT_TOTAL_BITS, weights: bytes = b"") -> None:
+                 total_bits: int = DEFAULT_TOTAL_BITS, weights: bytes = b"",
+                 softmax_dtype: str = DEFAULT_SOFTMAX_DTYPE) -> None:
         """`weights`: model weights adapted at compression time (lmc.ttft blob), loaded
         instead of the model's own weights; the model directory then only supplies the
         config and tokenizer."""
@@ -94,6 +99,8 @@ class HFCausalLMPredictor:
             raise ValueError(f"device must be one of {DEVICES}")
         if dtype not in DTYPES:
             raise ValueError(f"dtype must be one of {DTYPES}")
+        if softmax_dtype not in SOFTMAX_DTYPES:
+            raise ValueError(f"softmax_dtype must be one of {tuple(SOFTMAX_DTYPES)}")
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # deterministic cuBLAS
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # less fragmentation
         import torch
@@ -107,6 +114,7 @@ class HFCausalLMPredictor:
         torch.set_num_threads(threads)
         torch.use_deterministic_algorithms(True)
         self._torch = torch
+        self.softmax_dtype = softmax_dtype
 
         self.spec = "hf:" + model_name
         self.model_name = model_name
@@ -141,7 +149,7 @@ class HFCausalLMPredictor:
         else:
             hardware = f"{platform.machine()} {platform.processor()}"
         self._meta = {
-            "predictor_version": PREDICTOR_VERSION, "spec": self.spec, "revision": _model_revision(model_name),
+            "spec": self.spec, "revision": _model_revision(model_name),
             "ctx_window": ctx_window, "threads": threads, "device": device, "dtype": dtype,
             "hardware": hardware, "total_bits": total_bits, "start_id": self.start_id,
             "torch": torch.__version__, "transformers": transformers.__version__,
@@ -149,11 +157,24 @@ class HFCausalLMPredictor:
         }
         self._set_fingerprint()
 
-    def _set_fingerprint(self) -> None:
-        meta = dict(self._meta)
+    def _fingerprint_for(self, softmax_dtype: str) -> bytes:
+        meta = {**self._meta, "predictor_version": SOFTMAX_DTYPES[softmax_dtype]}
         if self.weights:
             meta["weights_sha256"] = hashlib.sha256(self.weights).hexdigest()
-        self.fingerprint = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).digest()
+        return hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).digest()
+
+    def _set_fingerprint(self) -> None:
+        self.fingerprint = self._fingerprint_for(self.softmax_dtype)
+
+    def accept_fingerprint(self, fp: bytes) -> bool:
+        """Decoder: switch to the softmax precision a file was written with, if its
+        fingerprint matches one this predictor can reproduce."""
+        for sd in SOFTMAX_DTYPES:
+            if self._fingerprint_for(sd) == fp:
+                self.softmax_dtype = sd
+                self.fingerprint = fp
+                return True
+        return False
 
     def _load_model(self, weights: bytes):
         """The coding model: the model's own weights, or adapted weights from a compressed file.
@@ -212,7 +233,8 @@ class HFCausalLMPredictor:
         with torch.inference_mode():
             out = self.model(input_ids=ids, **{self._cache_arg: self._cache}, use_cache=True, logits_to_keep=1)
             # Only the base BPE vocabulary is codable; special tokens get no probability.
-            p = torch.softmax(out.logits[:, -1, : self.vocab_size].double(), dim=-1)
+            logits = out.logits[:, -1, : self.vocab_size]
+            p = torch.softmax(logits.double() if self.softmax_dtype == "float64" else logits.float(), dim=-1)
             f = torch.floor(p * self._budget).long()
             top = f.argmax(dim=-1)
             # Rounding leaves a small surplus or deficit; the most likely symbol absorbs it.

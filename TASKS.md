@@ -80,6 +80,7 @@ A reference baseline that measures how far a pretrained LM (Qwen3-0.6B first, sm
 - [x] **T3A.11** Test cases for M1–M3: superseded by the test suite in section 6.
 - [x] **T3A.12** enwik8 baseline with Qwen3-0.6B-Base (`scripts/run_baseline.py`, W=2048, 256 streams, bf16, static cache) on an H100 PCIe: 10,196,400 bytes = 0.8157 bpb, round trip verified (C1). 1.35 h each way, 65 GB GPU. Model 596,049,920 params = 1,192,099,840 B (16-bit); code, config and tokenizer 3,737,245 B zipped; total 1,206,033,485 B. Run 20261127-101945, in `results/lm_baseline.jsonl`.
 - [ ] **T3A.13** (Depends on T3A.12) enwik9 baseline, final results only (C1). 290.3M tokens: ~14 h per direction on one H100 PCIe at W=2048.
+- [x] **T3A.14** float32 softmax for quantisation (predictor version 4, the new default; `--softmax-dtype float64` gives version 3). Frequencies still total 2^28. Files written with the float64 softmax still decode: the decoder switches to whichever precision matches the file's fingerprint. 1M model, 3 MB of enwik8, Mac M4 Pro CPU (float32 model, 12 threads): compressed size unchanged (652,622 B both), compression 56.1 → 48.1 s, decompression 60.4 → 47.7 s (~15–20% faster).
 
 ## 3B. Smaller model: structured dynamic sparse training with distillation
 

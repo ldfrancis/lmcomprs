@@ -95,3 +95,21 @@ def test_lm_empty_and_one_byte(lm_model):
     for data in (b"", b"a", "é".encode()):
         blob, _ = codec.compress(data, pred)
         assert codec.decompress(blob, pred) == data
+
+
+@pytest.mark.lm
+def test_lm_softmax_precision_files_decode(lm_model, enwik8_sample):
+    """float32 softmax is the default; files written with the float64 softmax (predictor
+    version 3) still decode with a default-built decoder, which switches precision to match."""
+    data = enwik8_sample[:3000]
+    blobs = {}
+    for sd in ("float32", "float64"):
+        pred = build_predictor("hf:" + lm_model, 32, 8, "cpu", "float32", softmax_dtype=sd)
+        assert pred.softmax_dtype == sd
+        blobs[sd], stats = codec.compress(data, pred, n_streams=2)
+        assert stats.mode == 1
+    assert blobs["float32"] != blobs["float64"], "the two precisions are different formats"
+    assert build_predictor("hf:" + lm_model, 32, 8, "cpu", "float32").softmax_dtype == "float32"
+    for blob in blobs.values():
+        assert codec.decompress(blob) == data
+        assert codec.decompress(blob, build_predictor("hf:" + lm_model, 32, 8, "cpu", "float32")) == data

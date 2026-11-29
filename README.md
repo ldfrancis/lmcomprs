@@ -58,6 +58,7 @@ python -m lmc decompress [--progress] <input> <output>
 - `--device`: `auto` (default: CUDA if available, else CPU), `cpu`, `cuda` or `mps`.
 - `--dtype`: `bfloat16` (default), `float32` or `float16`. bf16 compresses as well as fp32 and is much faster on GPUs.
 - `--threads`: CPU threads (default 8).
+- `--softmax-dtype`: precision of the softmax that turns the model's scores into integer coding frequencies: `float32` (default) or `float64`, which is ~15–20% slower on CPU and compresses the same. Files written with either decode automatically.
 - `--ttft-epochs`: test-time fine-tuning (default 0 = off). Before coding, the model is fine-tuned on the input itself for E epochs (cross-entropy, windows of `--ttft-seq` tokens, `--ttft-batch-tokens` tokens per step, peak learning rate `--ttft-lr`). The decoder can't repeat this without the input, so the fine-tuned weights (lzma-compressed safetensors in `--dtype`) are stored in the compressed file and count toward its size. `decompress` loads them instead of the model's own weights, so it needs only the model's config and tokenizer. Worth it only when the input is much larger than the model: on enwik8 with the 1M student, see TASKS 3D. Allowed on enwik by data contract C4.5.
 - Exit code 0 on success, non-zero on any error, with a message on stderr.
 - Output from enwik8/enwik9 must go under `data/outputs/compression/<dataset>/<run-id>/` (contract C2). The CLI refuses to write anywhere else in `data/`.

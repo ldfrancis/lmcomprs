@@ -72,6 +72,7 @@ def main() -> int:
     ap.add_argument("--streams", type=int, default=0, help="0 = auto")
     ap.add_argument("--device", default="auto", choices=("auto",) + DEVICES)
     ap.add_argument("--dtype", default=DEFAULT_DTYPE, choices=DTYPES)
+    ap.add_argument("--softmax-dtype", default="float32", choices=("float32", "float64"))
     ap.add_argument("--skip-decompress", action="store_true", help="skip the round-trip check (faster, not exact-verified)")
     ap.add_argument("--note", default="", help="free-text note stored with the result")
     args = ap.parse_args()
@@ -92,7 +93,7 @@ def main() -> int:
 
     t = time.monotonic()
     device = resolve_device(args.device)
-    pred = build_predictor(spec, args.ctx, args.threads, device, args.dtype)
+    pred = build_predictor(spec, args.ctx, args.threads, device, args.dtype, softmax_dtype=args.softmax_dtype)
     load_s = time.monotonic() - t
 
     t = time.monotonic()

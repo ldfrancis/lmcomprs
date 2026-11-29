@@ -136,6 +136,8 @@ def decompress(blob: bytes, predictor: Predictor | None = None,
                                             h.weights)
             except ValueError as e:
                 raise FormatError(f"cannot build predictor {h.spec!r} on {h.device}: {e}") from None
+        if predictor.fingerprint != h.predictor_fp and hasattr(predictor, "accept_fingerprint"):
+            predictor.accept_fingerprint(h.predictor_fp)   # e.g. files from an earlier softmax precision
         if (predictor.spec != h.spec or predictor.fingerprint != h.predictor_fp
                 or predictor.tokenizer.fingerprint != h.tokenizer_fp or predictor.total_bits != h.total_bits):
             raise FormatError(f"file was compressed with a different model, settings, hardware or library "

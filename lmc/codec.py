@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from lmc import container
-from lmc.coder import RangeDecoder, RangeEncoder
+from lmc import native
 from lmc.container import FormatError, Header
 from lmc.predictors import build_predictor
 from lmc.predictors.base import Predictor
@@ -61,9 +61,11 @@ def _stored(data: bytes, sha: bytes, stats: Stats | None = None) -> tuple[bytes,
 
 
 def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_streams: int = 0,
-             progress: Progress | None = None, adapt: Adapt | None = None) -> tuple[bytes, Stats]:
+             progress: Progress | None = None, adapt: Adapt | None = None,
+             native_coder: bool | None = None) -> tuple[bytes, Stats]:
     """`predictor` may be a zero-argument factory, so empty input never loads a model.
-    n_streams=0 picks the number of streams automatically. `adapt(predictor, ids)`, if
+    n_streams=0 picks the number of streams automatically. native_coder: None = the C++
+    range coder if built, else Python (same bytes either way); True/False forces one. `adapt(predictor, ids)`, if
     given, runs after tokenisation and before coding (test-time fine-tuning); any weights
     it leaves in `predictor.weights` are stored in the file for the decoder."""
     sha = hashlib.sha256(data).digest()
@@ -90,7 +92,7 @@ def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_stre
     offsets, base, extra = _layout(n, k)
     steps = base + (1 if extra else 0)
     total = 1 << predictor.total_bits
-    encoders = [RangeEncoder() for _ in range(k)]
+    encoders = native.encoders(k, native_coder)
     stats = Stats(container.MODE_MODEL, len(data), 0, n, k, weights_len=len(weights))
     col = np.full(k, PAD, dtype=np.int64)
 
@@ -100,8 +102,7 @@ def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_stre
         col[:active] = ids[offsets[:active] + t]
         col[active:] = PAD
         lo, hi, p = predictor.intervals(col)
-        for j in range(active):
-            encoders[j].encode(int(lo[j]), int(hi[j] - lo[j]), total)
+        encoders.step(lo, hi, active, total)
         freq = (hi - lo)[:active]
         stats.coded_bits += float(np.sum(np.log2(total / freq)))
         pa = p[:active]
@@ -111,7 +112,7 @@ def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_stre
         if progress and (t % PROGRESS_EVERY == 0 or t + 1 == steps):
             progress(min(n, (t + 1) * k), n)
 
-    payload = container.join_streams([e.finish() for e in encoders])
+    payload = container.join_streams(encoders.finish())
     if len(weights) + len(payload) >= len(data):
         return _stored(data, sha, stats)
     header = Header(container.MODE_MODEL, len(data), sha, predictor.total_bits, n, predictor.ctx_window,
@@ -123,7 +124,7 @@ def compress(data: bytes, predictor: Predictor | Callable[[], Predictor], n_stre
 
 
 def decompress(blob: bytes, predictor: Predictor | None = None,
-               progress: Progress | None = None) -> bytes:
+               progress: Progress | None = None, native_coder: bool | None = None) -> bytes:
     h, payload = container.unpack(blob)
     if h.mode == container.MODE_STORED:
         data = payload
@@ -144,19 +145,20 @@ def decompress(blob: bytes, predictor: Predictor | None = None,
         offsets, base, extra = _layout(n, k)
         steps = base + (1 if extra else 0)
         total = 1 << h.total_bits
-        decoders = [RangeDecoder(s) for s in streams]
+        decoders = native.decoders(streams, native_coder)
         ids = np.empty(n, dtype=np.int64)
         targets = np.zeros(k, dtype=np.int64)
 
         predictor.start(k)
         for t in range(steps):
             active = k if t < base else extra
-            for j in range(active):
-                targets[j] = decoders[j].decode_target(total)
+            targets[:active] = decoders.targets(active, total)
             targets[active:] = 0
             sym, lo, hi = predictor.lookup(targets)
-            for j in range(active):
-                decoders[j].decode_update(int(lo[j]), int(hi[j] - lo[j]), total)
+            try:
+                decoders.update(lo, hi, active)
+            except ValueError:
+                raise FormatError("damaged file (model gave an invalid interval)") from None
             ids[offsets[:active] + t] = sym[:active]
             sym = sym.copy()
             sym[active:] = PAD

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Benchmark an LM predictor on a prefix of enwik8 (T3A.8 / T3.10).
+"""Benchmark an LM predictor on a prefix of enwik8 (T3A.8 / T3.7).
 
 Verifies enwik8 (C1), compresses its first --bytes bytes in memory, decompresses
 and checks the result, then logs metrics to results/lm_baseline.jsonl. The

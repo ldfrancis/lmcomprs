@@ -71,8 +71,8 @@
     1. Verify the size, MD5 and SHA-1 checksums of each file before using. All three must match:
        - enwik9: size is 10^9 bytes, MD5 is `e206c3450ac99950df65bf70ef61a12d` and SHA-1 is `2996e86fb978f93cca8f566cc56998923e7fe581`.
        - enwik8: size is 10^8 bytes, MD5 is `a1fa5ffddb56f4953e226637dabbb36a` and SHA-1 is `57b8363b814821dc9d47aa4d41f58733519076b2`.
-    2. Never write to the raw file at data/enwik9 or data/enwik8.
-    3. data/enwik9 and data/enwik8 must not be committed to git.
+    2. Never write to the raw file at data/canonical/enwik9 or data/canonical/enwik8.
+    3. data/* must not be committed to git.
     4. enwik9 and enwik8 must never be used for offline model training (pre-training, distillation, vocabulary selection). Test-time fine-tuning during compression is not offline training and is allowed under C4.5.
     5. Follow the prompt rule for short excerpts only.
 
@@ -107,3 +107,4 @@
         - The adapted weights are written only into that file's compressed output, where they count toward the compressed size. They are never saved under `models/`, never reused for another file, and never used as a starting point for further training.
         - Tuning TTFT settings (learning rate, epochs) on enwik8 is tuning and is allowed; enwik9 is not used for tuning (C1).
         - Results must say that TTFT was used and give its settings.
+    6. Pretrained third-party models (e.g. Qwen3-0.6B-Base) may be used as coding models and as distillation teachers (SPEC, Models). Their training data is outside this contract and may include Wikipedia text overlapping enwik. Results from a pretrained model, or from a student distilled from one, must name it.

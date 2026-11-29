@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from lmc import container  # noqa: E402
+from lmc import container, native  # noqa: E402
 from lmc.datasets import CANONICAL, OUTPUTS, SPLITS, DatasetError, verify_dataset  # noqa: E402
 
 RESULTS = ROOT / "results" / "lm_baseline.jsonl"
@@ -114,6 +114,7 @@ def decompressor_size(spec: str, work_dir: Path) -> dict:
     - model: the weights at their exact size, parameters x 16 bits (never zipped).
     The compressor is the same program, so it has the same size."""
     files = sorted((ROOT / "lmc").rglob("*.py"))
+    files += sorted(p for p in (ROOT / "csrc").rglob("*") if p.is_file() and p.suffix in (".c", ".cpp", ".hpp", ".h", ".txt", ".cmake"))
     snap = model_dir(spec)
     params = 0
     if snap is not None:
@@ -128,7 +129,7 @@ def decompressor_size(spec: str, work_dir: Path) -> dict:
     zpath.unlink()
     return {"code_files": len(files), "code_zipped_bytes": code, "model_params": params,
             "model_bytes": params * MODEL_BYTES_PER_PARAM, "model_bytes_rule": "parameters x 16 bits, not zipped",
-            "code_zip_tool": "python zipfile, deflate level 9 (reference zip tool still to be decided, T0.8)",
+            "code_zip_tool": "python zipfile, deflate level 9 (SPEC, Metrics)",
             "excludes": "Python, torch, transformers and CUDA runtime libraries"}
 
 
@@ -203,7 +204,7 @@ def main() -> int:
         "decompress_tokens_per_s": round(h.n_symbols / d_wall, 1),
         "peak_rss_gb": {"compress": round(c_rss, 1), "decompress": round(d_rss, 1)},
         "gpu": {"compress": c_gpu, "decompress": d_gpu},
-        "machine": machine(), "lmc_options": lmc_opts, "note": args.note,
+        "machine": machine(), "lmc_options": lmc_opts, "note": args.note, "range_coder": native.native_status(),
     }
     RESULTS.parent.mkdir(exist_ok=True)
     with RESULTS.open("a") as f:

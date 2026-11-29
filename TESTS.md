@@ -13,6 +13,14 @@ python -m pytest -m gpu                  # GPU suite: needs CUDA and a cached HF
 python -m pytest -m ""                   # everything
 ```
 
+C/C++ build (`csrc/`), with CMake's test runner:
+
+```bash
+cmake -S csrc -B build/c && cmake --build build/c && ctest --test-dir build/c
+```
+
+`ctest` runs the C++ range coder's unit tests, checks `lmc --version`, and checks that building twice in different directories gives byte-identical binaries (R5, T1.4).
+
 - **When to run:** the fast suite after every code change; the `lm` and `gpu` suites before any full enwik8/enwik9 run.
 - **No network:** tests set `HF_HUB_OFFLINE=1`. The `lm` and `gpu` tests use the first model already cached from `HuggingFaceTB/SmolLM2-135M`, `Qwen/Qwen3-0.6B-Base` or `Qwen/Qwen3-0.6B`, and are skipped if none is.
 - **Dataset tests:** tests that use enwik8 verify it first (C1.1) and are skipped if `data/canonical/enwik8` is missing.
@@ -34,6 +42,7 @@ python -m pytest -m ""                   # everything
 | [tests/python/test_sfx.py](tests/python/test_sfx.py) | Self-extracting archive (expected failures for now) |
 | [tests/python/test_distill.py](tests/python/test_distill.py) | Smaller-model training (TASKS 3B): a gated model equals its compacted dense model, saved models reload, gate gradients, vocabulary slicing, prune/regrow schedule, lossless vocabulary pruning, and a compacted student used as an `lmc` model |
 | [tests/python/test_ttft.py](tests/python/test_ttft.py) | Test-time fine-tuning (TASKS 3D): training windows cover every token once, weight packing, round trip with the fine-tuned weights in the file and the model's own weights removed, reproducible output, fine-tuning lowers the model's bits, damaged or mismatched weights rejected, v2 files still decode, CLI rejects `--ttft-epochs` without an LM |
+| [tests/python/test_native.py](tests/python/test_native.py) | C++ range coder (T4.1): byte-identical to the Python coder over random tables, stream counts and partial final steps; streams decode with either coder; invalid intervals and zero-frequency updates rejected instead of hanging; bounded on garbage; codec files identical with either coder. Builds `liblmccoder` with CMake if it is missing |
 | `tests/cc/` | C/C++ tests: added with the C++ port (T4.x, T6.5) |
 
 ## Requirements to tests
@@ -65,7 +74,7 @@ python -m pytest -m ""                   # everything
 - **Forged headers that pass the CRC** can declare up to 2^40 symbols. Decoding stays bounded and ends in an integrity error, but it may run for a long time. R7 covers damaged files, which the CRCs catch; deliberately crafted files are out of scope.
 - **R4 for the LM prototype:** the Python decompressor loads the model from the local Hugging Face cache. In the deployed C++ decompressor the weights are part of the decompressor itself. The test checks for no data files and no network only.
 - **Full-dataset round trips** (acceptance criterion 2) are too slow for the test suite. They run through `scripts/run_baseline.py`, which checks the restored file against C1; results are in `results/lm_baseline.jsonl`.
-- **Limits** (time, memory, platform) are still *TBD* in the spec, so there are no limit tests yet.
+- **Limits** (10 GB RAM, 80 GB GPU memory, 20 h per direction on enwik9) apply to the C/C++ implementation, which doesn't exist yet, so there are no limit tests yet.
 - **C/C++ tests** come with the C++ port: bit-exact golden files shared with the Python version.
 
 ## Checking the tests themselves

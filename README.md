@@ -30,6 +30,18 @@ Download and verify the datasets (contract C1):
 scripts/fetch_data.sh
 ```
 
+### C/C++ build
+
+The C/C++ implementation (deployment, TASKS section 4) lives in `csrc/`. So far it holds the range coder (`liblmccoder`), which the Python codec uses automatically when built (`lmc/native.py`; set `LMC_NATIVE=0` to force the pure-Python coder, `LMC_CODER_LIB` to point at another build). Both coders write identical bytes. The `lmc` executable is still a placeholder (`lmc --version`). Needs CMake ≥ 3.20 and Clang or GCC.
+
+```bash
+cmake -S csrc -B build/c          # Release by default
+cmake --build build/c
+ctest --test-dir build/c          # includes a check that two builds are byte-identical
+```
+
+Builds are reproducible (R5): fixed C11/C++17 standards, `-O2`, no fast-math and no FMA contraction (`-ffp-contract=off`, so floating-point results don't depend on the optimiser), build paths stripped (`-ffile-prefix-map`), and `__DATE__`/`__TIME__` rejected (`-Wdate-time -Werror`). Same compiler version and flags give the same binary in any build directory.
+
 ## Usage
 
 ### Compress and decompress
@@ -80,6 +92,7 @@ This compresses the first `--bytes` bytes of enwik8, checks the round trip, and 
 | `predictors/` | Batched `Predictor` interface, `order0`, and `hf_causal` (any HF causal LM, quantization on the device) |
 | `container.py` | File header (format v3: streams, device, dtype, embedded fine-tuned weights; v2 still read), CRCs and SHA-256 integrity checks |
 | `codec.py` | `compress()` / `decompress()` over K lockstep streams, one range coder each |
+| `native.py` | Batched range coders: the C++ coder (`liblmccoder`, via ctypes) when built, else the Python one |
 | `ttft.py` | Test-time fine-tuning on the input, and packing of the fine-tuned weights |
 | `datasets.py` | Dataset verification (C1, C3) and output-location rules (C2) |
 | `cli.py` | Command-line interface |

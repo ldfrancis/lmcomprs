@@ -40,7 +40,7 @@ compress --sfx <input> <archive>     # write a self-extracting archive
 | R3 | **No preprocessing:** the input is compressed exactly as given, with no changes beforehand (see the data contract's Schema field). |
 | R4 | **Self-contained output:** decompression needs only the compressed file and the decompressor; extraction needs only the archive itself. Neither reads any other model, dictionary or data file, and nothing from enwik8, enwik9 or the network. |
 | R5 | **Deterministic:** the same input always gives the same compressed file and the same archive. |
-| R6 | **Data rules:** follow data contracts C1 and C3, including verifying the input checksum before use and writing output only to `data/outputs/compression`. |
+| R6 | **Data rules:** follow data contracts C1, C2 and C3: verify the input checksum before use (C1, C3) and write output only to `data/outputs/compression` (C2). |
 | R7 | **Corrupt input:** decompressing a damaged or non-compressed file exits with an error and never crashes or hangs. A self-extracting archive checks the integrity of its compressed data and of the restored output, and exits with an error if either check fails. |
 | R8 | **Self-extracting archive:** `compress --sfx` outputs a single executable file that restores the original when run, without the separate decompressor. Its output is identical to that of `decompress` on the same input. |
 
@@ -49,22 +49,25 @@ compress --sfx <input> <archive>     # write a self-extracting archive
 For each run on enwik8 or enwik9, record:
 
 - **Compressed size** in bytes.
-- **Bits per byte** = 8 × compressed size ÷ original size.
+- **Bits per byte** = 8 × coded text size ÷ original size (see Total size).
 - **Total size** = coded text + model + zipped code. This is the main enwik9 score, as in the Hutter Prize.
   - **Model:** the weights at their exact size, parameters × 16 bits (2 bytes per parameter), never zipped. Counted once, wherever the weights travel (in the decompressor, or in the compressed file after test-time fine-tuning).
-  - **Code:** the decompressor's code plus the model's config and tokenizer, zipped.
-  - **bpb** is the coded text alone: 8 × coded text bytes / original bytes.
+  - **Code:** the decompressor's code plus the model's config and tokenizer, zipped with Python's `zipfile` module (`ZIP_DEFLATED`, compression level 9).
 - **Archive size** = size of the self-extracting archive in bytes, for comparison with the total size.
 - **Compression, decompression and extraction time**, and **peak memory**.
-- The machine used (CPU, RAM, OS).
+- The machine used (CPU, RAM, GPU, OS).
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
-| Max memory | *TBD* (e.g. 10 GB) |
-| Max time per direction on enwik9 | *TBD* (e.g. 50 hours) |
-| Platform (OS, CPU) | *TBD* |
+| Max memory | 10 GB RAM, plus 80 GB GPU memory when a GPU is used |
+| Max time per direction on enwik9 | 20 hours |
+| Platform | CPU, optionally with one GPU. Compression and decompression must run on the same machine type (R5). |
+
+## Models
+
+Pretrained language models (e.g. Qwen3-0.6B-Base) are allowed, both as the coding model and as a teacher for distillation. A coding model's weights count toward the total size (Metrics). Their training data is not ours and may include Wikipedia text, and so enwik; results that use a pretrained model, directly or as a teacher, must say so (data contract C4.6).
 
 ## Programming languages
 

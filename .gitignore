@@ -5,3 +5,5 @@ results/
 .pytest_cache/
 models/
 .DS_Store
+build/
+.vscode/

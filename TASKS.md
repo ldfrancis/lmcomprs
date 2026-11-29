@@ -13,21 +13,21 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done
 These are mismatches between the two documents. They need a decision before the tasks that depend on them.
 
 - [x] **T0.1** (author) Fix C1.1: it gives size 10⁹ and enwik8's MD5 for both datasets. It should check each file against its own size and MD5 (enwik8: 10⁸ / `a1fa5ffd…`, enwik9: 10⁹ / `e206c345…`).
-- [ ] **T0.2** (author) Fix C1.2–C1.3 paths: they say `data/enwik8` / `data/enwik9`, but "Allowed paths" says `data/raw/*.zip` and `data/canonical/*`.
-- [ ] **T0.3** (author) Fix the contract IDs: SPEC R6 cites C1 and C3, but the output-location rule is C2 and there is no C3.
+- [x] **T0.2** (author) Fix C1.2–C1.3 paths: they say `data/enwik8` / `data/enwik9`, but "Allowed paths" says `data/raw/*.zip` and `data/canonical/*`. *Done: C1.2 names `data/canonical/enwik9` and `data/canonical/enwik8`.*
+- [x] **T0.3** (author) Fix the contract IDs: SPEC R6 cites C1 and C3, but the output-location rule is C2 and there is no C3. *Done: R6 cites C1, C2 and C3.*
 - [x] **T0.4** (author) Clarify C2 "write-only location": probably means "the only location compression output may be written to".
-- [ ] **T0.5** (author) Settle C1.4 ("never used for model training") against the SPEC's "use enwik8 for tuning". Does tuning hyperparameters, building dictionaries or adapting online during compression count as training?
-- [ ] **T0.6** (author) Decide whether pretrained LMs are allowed (`main.py` loads Qwen3-0.6B). Under R4 the weights must ship inside the decompressor, which adds their size to the total score. Pretrained models were probably trained on Wikipedia, which may break C1.4.
-- [ ] **T0.7** (author) Set the limits: max memory, max time per direction on enwik9, and target platform (OS, CPU, whether a GPU is allowed).
-- [ ] **T0.8** (author) Define the reference zip tool and settings for "size of the zipped decompressor".
+- [x] **T0.5** (author) Settle C1.4 ("never used for model training") against the SPEC's "use enwik8 for tuning". Does tuning hyperparameters, building dictionaries or adapting online during compression count as training? *Done: C1.4 forbids only offline training (pre-training, distillation, vocabulary selection); tuning on enwik8 is allowed (C4.1); test-time fine-tuning during compression is allowed (C4.5).*
+- [x] **T0.6** (author) Decide whether pretrained LMs are allowed (`main.py` loads Qwen3-0.6B). Under R4 the weights must ship inside the decompressor, which adds their size to the total score. Pretrained models were probably trained on Wikipedia, which may break C1.4. *Done: allowed as coding models and as teachers; weights count toward the total; results must name the model (SPEC, Models; C4.6).*
+- [x] **T0.7** (author) Set the limits: max memory, max time per direction on enwik9, and target platform (OS, CPU, whether a GPU is allowed). *Done: 10 GB RAM + 80 GB GPU memory, 20 h per direction on enwik9, CPU with an optional GPU (SPEC, Limits).*
+- [x] **T0.8** (author) Define the reference zip tool and settings for "size of the zipped decompressor". *Done: Python `zipfile`, deflate level 9, for the code part; the model is counted unzipped (SPEC, Metrics).*
 
 ## 1. Project setup
 
-- [ ] **T1.1** Lay out the repo: `lmc/` (Python package), `csrc/` (C/C++), `data/{raw,canonical,outputs/compression}`, `scripts/`, `results/`.
-- [ ] **T1.2** Extend `.gitignore` so `data/raw`, `data/canonical` and `data/outputs` are never committed. *(C1.3)*
+- [x] **T1.1** Lay out the repo: `lmc/` (Python package), `csrc/` (C/C++), `data/{raw,canonical,outputs/compression}`, `scripts/`, `results/`. *(`csrc/` stays empty, and so untracked by git, until T1.4.)*
+- [x] **T1.2** Extend `.gitignore` so `data/raw`, `data/canonical` and `data/outputs` are never committed. *(C1.3)* *(`.gitignore` ignores all of `data/`, as well as `models/` and `results/`.)*
 - [x] **T1.3** Pin Python dependencies (`requirements.txt` / `pyproject.toml`). Check that torch/transformers support Python 3.14, or choose a supported version.
-- [ ] **T1.4** Set up the C/C++ build (CMake or Makefile) with fixed compiler flags so builds are reproducible. *(R5)*
-- [~] **T1.5** Complete the README: setup, build, usage, and how to run the tests. *(Setup, usage and tests done; C/C++ build to come with T1.4.)*
+- [x] **T1.4** Set up the C/C++ build (CMake or Makefile) with fixed compiler flags so builds are reproducible. *(R5)* *(`csrc/CMakeLists.txt`: C11/C++17, `-O2`, no fast-math, `-ffp-contract=off`, `-ffile-prefix-map`, `-Wdate-time -Werror`; `ctest` checks two builds in different directories are byte-identical. Verified with Apple Clang 16 on macOS arm64; GCC on Linux still to check. `csrc/src/main.c` is a placeholder until section 4.)*
+- [x] **T1.5** Complete the README: setup, build, usage, and how to run the tests.
 
 ## 2. Data handling *(C1, C2, R6)*
 
@@ -42,19 +42,17 @@ These are mismatches between the two documents. They need a decision before the 
 
 ## 3. Python prototype (development)
 
+The model is an LM: the baseline is Qwen3-0.6B-Base (3A), and smaller models come from distillation (3B, 3C) and test-time fine-tuning (3D). Order-N context models, text-specific models and context mixing are not planned for now (author's decision).
+
 - [x] **T3.1** Arithmetic coder (encoder and decoder) with fixed-precision integer math, so results are deterministic across platforms. *(R1, R5)*
 - [x] **T3.2** Container format: magic bytes, version, original length, CRC/hash of the original, CRC of the payload. *(R1, R7)*
-- [ ] **T3.3** Baseline model: order-N context model (e.g. order-2) to check the end-to-end pipeline.
-- [x] **T3.4** CLI `compress` / `decompress` with exit codes and stderr messages. *(Interface)*
-- [x] **T3.5** Edge cases: empty file, 1-byte file, multi-byte UTF-8 sequences. *(R2)* Tested in `test_codec.py` and `test_cli.py`.
-- [x] **T3.6** Robust decoding: validate the header, bound all allocations and loops, never hang on truncated or random input. *(R7)* Tested in `test_corrupt.py`; see TESTS.md for the forged-header gap.
-- [ ] **T3.7** Text-specific models: word context, character/case context, XML and wiki-markup context (tags, `[[links]]`, tables, entities). *(Goal)*
-- [ ] **T3.8** Context mixing: logistic mixing of model predictions, plus APM/SSE stages.
-- [ ] **T3.9** (Depends on T0.6) LM-based model experiment: an online-trained small neural model, or a pretrained model if allowed. Measure bpb gain against cost in decompressor size, time and memory.
-- [~] **T3.10** Experiment harness: run a model on enwik8 (or a prefix of it), record bpb, and log configs and results to `results/`.
-- [ ] **T3.11** Ablation study: measure what each model component contributes on enwik8.
+- [x] **T3.3** CLI `compress` / `decompress` with exit codes and stderr messages. *(Interface)*
+- [x] **T3.4** Edge cases: empty file, 1-byte file, multi-byte UTF-8 sequences. *(R2)* Tested in `test_codec.py` and `test_cli.py`.
+- [x] **T3.5** Robust decoding: validate the header, bound all allocations and loops, never hang on truncated or random input. *(R7)* Tested in `test_corrupt.py`; see TESTS.md for the forged-header gap.
+- [x] **T3.6** LM-based model experiments: a pretrained model and smaller trained models. Measure bpb gain against cost in model size, time and memory. *Done: Qwen3-0.6B-Base baseline (3A), structured-sparse student (3B), from-scratch students 1M–100M (3C), test-time fine-tuning (3D).*
+- [x] **T3.7** Experiment harness: run a model on enwik8 (or a prefix of it), record bpb, and log configs and results to `results/`. *Done: `scripts/run_baseline.py` (full round trips), `scripts/bench_lm.py` (prefixes), `scripts/ttft_sweep.py`; results in `results/*.jsonl`.*
 
-## 3A. LM baseline: pretrained LM + token-level arithmetic coding *(T3.1–T3.4, T3.9, T3.10)*
+## 3A. LM baseline: pretrained LM + token-level arithmetic coding *(T3.1–T3.3, T3.6, T3.7)*
 
 A reference baseline that measures how far a pretrained LM (Qwen3-0.6B first, smaller models later) can compress enwik8. It's an experiment, not the final compressor: see T0.6 about R4 and C1.4.
 
@@ -73,10 +71,10 @@ A reference baseline that measures how far a pretrained LM (Qwen3-0.6B first, sm
 - [x] **T3A.2 (M1)** `lmc/freqs.py`: float probabilities → integer frequencies (total `2^28`, minimum 1) and CDF search. *(R1, R5)*
 - [x] **T3A.3 (M1)** `lmc/container.py`: magic, version, mode, fingerprints, settings, lengths, payload CRC32, SHA-256 of the original. *(T3.2, R7)*
 - [x] **T3A.4 (M1)** `lmc/predictors/order0.py`: adaptive order-0 model for fast, LM-free round-trip checks.
-- [x] **T3A.5 (M1)** `lmc/codec.py` + `lmc/cli.py`: `compress` / `decompress` with exit codes, stderr messages and stored-mode fallback. *(T3.4, Interface, R2)*
+- [x] **T3A.5 (M1)** `lmc/codec.py` + `lmc/cli.py`: `compress` / `decompress` with exit codes, stderr messages and stored-mode fallback. *(T3.3, Interface, R2)*
 - [x] **T3A.6 (M2)** `lmc/tokenizer.py`: lossless byte-level BPE wrapper; check round trips on enwik8, NFD text and special-token strings. *(R1, R2, R3)*
-- [x] **T3A.7 (M3)** `lmc/predictors/hf_causal.py`: any HF causal LM with KV cache and sliding window; Qwen3-0.6B by default. Exact round trips on 10 KB and 100 KB of enwik8, and identical output from repeated runs. *(T3.9, R1, R5)*
-- [x] **T3A.8 (M4)** `scripts/bench_lm.py`: bpb, coder overhead against ideal −log₂p, tokens/s and peak memory on enwik8 prefixes, logged to `results/` alongside gzip/xz. *(T3.10)*
+- [x] **T3A.7 (M3)** `lmc/predictors/hf_causal.py`: any HF causal LM with KV cache and sliding window; Qwen3-0.6B by default. Exact round trips on 10 KB and 100 KB of enwik8, and identical output from repeated runs. *(T3.6, R1, R5)*
+- [x] **T3A.8 (M4)** `scripts/bench_lm.py`: bpb, coder overhead against ideal −log₂p, tokens/s and peak memory on enwik8 prefixes, logged to `results/` alongside gzip/xz. *(T3.7)*
 - [~] **T3A.9 (M5)** Batched streams on GPU (done), context-window and model comparison on enwik8 samples (done: Qwen3-0.6B-Base, Qwen3-0.6B, SmolLM2-135M, GPT-2, OPT-125M, Pythia-70M). Still to do: a keep-fraction option (e.g. 3/4) and a full bpb vs. speed vs. model-size table.
 - [ ] **T3A.10 (M6)** C++ port of coder, quantizer, container and tokenizer, bit-exact with Python on order-0 golden files; then a llama.cpp predictor. *(T4.1, T4.2, T4.5)*
 - [x] **T3A.11** Test cases for M1–M3: superseded by the test suite in section 6.
@@ -148,9 +146,9 @@ Goal: adapt the best-total model (1M, T3C.4) to the file being compressed. `lmc 
 
 ## 4. C/C++ implementation (deployment)
 
-- [ ] **T4.1** Port the arithmetic coder, bit-exact with the Python version. *(R1, R5)*
+- [x] **T4.1** Port the arithmetic coder, bit-exact with the Python version. *(R1, R5)* *(`csrc/src/rangecoder.hpp` + batched C API `coder_capi.cpp` → `liblmccoder`, used by the Python codec through `lmc/native.py` (ctypes), with the Python coder as fallback. Byte-identical output; files decode with either. Tests: ctest `rangecoder`, `tests/python/test_native.py`. Speed on the Mac M4 Pro: 59M symbols/s encode, 83M decode (Python: 1.6M), but end to end only ~2% faster on CPU: the model forward (~70%) and the float64 softmax/quantisation (~30%) dominate each step.)*
 - [ ] **T4.2** Port the container format and integrity checks. *(R1, R7)*
-- [ ] **T4.3** Port the chosen models and mixer. Avoid floating-point nondeterminism (fixed-point, or strict FP flags with no fast-math). *(R5)*
+- [ ] **T4.3** Port the chosen model (LM inference). Avoid floating-point nondeterminism (fixed-point, or strict FP flags with no fast-math). *(R5)*
 - [ ] **T4.4** `compress` / `decompress` executables with the CLI from the spec. *(Interface)*
 - [ ] **T4.5** Cross-check the implementations: Python-compressed files decompress in C/C++ and the other way round, on small inputs (if formats are meant to match).
 - [ ] **T4.6** Optimise memory: fit hash tables and model state within the memory limit. *(Limits)*

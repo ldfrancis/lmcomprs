@@ -1,0 +1,134 @@
+{
+  "params": 49334784,
+  "student": {
+    "vocab": "vocab-8k-tail",
+    "vocab_size": 8192,
+    "hidden": 512,
+    "layers": 16,
+    "mlp": 1408,
+    "heads": 8,
+    "kv_heads": 2,
+    "head_dim": 64,
+    "lr": 0.0006,
+    "params": 49334784
+  },
+  "final_eval": {
+    "eval_step": 4767,
+    "tokens_M": 1249.9,
+    "fineweb-edu_val_bpb": 1.1857,
+    "wikipedia-tail_val_bpb": 0.8381,
+    "enwik8_bpb": 1.1535
+  },
+  "enwik8_bpb_saved_bf16": 1.1536,
+  "training": {
+    "teacher": "Qwen/Qwen3-0.6B-Base",
+    "students": "100M,50M,10M,5M,1M",
+    "corpora": "fineweb-edu=1,wikipedia-tail=1",
+    "tokens": 1250000000.0,
+    "out_root": "/home/ubuntu/lmcomprs/models",
+    "name_suffix": "",
+    "seq": 2048,
+    "micro_batch": 32,
+    "batch_tokens": 262144,
+    "warmup_frac": 0.01,
+    "min_lr_frac": 0.1,
+    "weight_decay": 0.1,
+    "kd_temp": 1.0,
+    "ce_weight": 0.5,
+    "eval_every": 250,
+    "eval_bytes": 1000000,
+    "save_every": 500,
+    "resume": false,
+    "seed": 0
+  },
+  "steps": 4768,
+  "init": "random (from scratch)",
+  "loss": "KD + 0.5 * CE",
+  "corpora": {
+    "fineweb-edu": {
+      "documents_read": 1455000,
+      "documents_wikipedia_removed": 12547,
+      "documents_tokenized": 1442453,
+      "train_tokens": 1803851511,
+      "val_tokens": 9283750,
+      "corpus": "fineweb-edu",
+      "tokenizer": "models/vocab-8k-tail",
+      "vocab_size": 8192,
+      "eot_id": 8192,
+      "source": {
+        "shards": [
+          "sample/10BT/000_00000.parquet",
+          "sample/10BT/001_00000.parquet"
+        ],
+        "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+        "filter": "wikipedia.org URLs removed (C4.2)"
+      },
+      "val_every": 200,
+      "seconds": 364
+    },
+    "wikipedia-tail": {
+      "wiki_pages": 913000,
+      "wiki_pages_excluded_enwik_title": 391,
+      "documents_tokenized": 912609,
+      "train_tokens": 1416715607,
+      "val_tokens": 8036792,
+      "corpus": "wikipedia-tail",
+      "tokenizer": "models/vocab-8k-tail",
+      "vocab_size": 8192,
+      "eot_id": 8192,
+      "source": {
+        "files": [
+          "enwiki-20261101-pages-articles-multistream27.xml-p81975910p83475909.bz2",
+          "enwiki-20261101-pages-articles-multistream27.xml-p83475910p84714711.bz2"
+        ],
+        "base_url": "https://dumps.wikimedia.org/enwiki/20261101",
+        "filter": "pages titled like any enwik8/enwik9 page removed (C4.2)"
+      },
+      "val_every": 200,
+      "seconds": 475
+    }
+  },
+  "vocab": {
+    "teacher": "Qwen/Qwen3-0.6B-Base",
+    "size": 8192,
+    "counted_tokens": {
+      "fineweb-edu": 150455932,
+      "wikipedia-tail": 150139805
+    },
+    "teacher_token_coverage": 0.867651,
+    "symbol_rule": false,
+    "always_kept": 0,
+    "sources": {
+      "fineweb-edu": {
+        "shards": [
+          "sample/10BT/000_00000.parquet",
+          "sample/10BT/001_00000.parquet"
+        ],
+        "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+        "filter": "wikipedia.org URLs removed (C4.2)"
+      },
+      "wikipedia": {
+        "url": "https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles-multistream.xml.bz2",
+        "prefix_bytes": 700000000,
+        "overlaps_enwik": true
+      },
+      "wikipedia-tail": {
+        "files": [
+          "enwiki-20261101-pages-articles-multistream27.xml-p81975910p83475909.bz2",
+          "enwiki-20261101-pages-articles-multistream27.xml-p83475910p84714711.bz2"
+        ],
+        "base_url": "https://dumps.wikimedia.org/enwiki/20261101",
+        "filter": "pages titled like any enwik8/enwik9 page removed (C4.2)"
+      }
+    },
+    "fineweb-edu": {
+      "documents_read": 149504,
+      "documents_wikipedia_removed": 1349
+    },
+    "wikipedia-tail": {
+      "wiki_pages": 118800,
+      "wiki_pages_excluded_enwik_title": 40
+    }
+  },
+  "trained_on_overlapping_wikipedia": false
+}

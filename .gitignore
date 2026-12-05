@@ -1,9 +1,22 @@
 venv/
 data/
 __pycache__/
-results/
+# results: keep the recorded results and table/figure sources, not generated images
+results/*
+!results/*.jsonl
+!results/tables/
+results/tables/*
+!results/tables/*.tex
+!results/figures/
+results/figures/*
+!results/figures/*.tex
 .pytest_cache/
-models/
+# models: keep only the training records of the distilled students, not the weights
+models/*
+!models/distill-*/
+models/distill-*/*
+!models/distill-*/log.jsonl
+!models/distill-*/run_meta.json
 .DS_Store
 build/
 .vscode/

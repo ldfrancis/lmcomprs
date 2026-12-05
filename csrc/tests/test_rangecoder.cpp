@@ -62,7 +62,7 @@ void roundtrip(int total_bits, size_t alphabet, double skew, uint64_t seed) {
     lmc::RangeDecoder dec(out.data(), out.size());
     bool same = true;
     for (size_t s : syms) {
-        uint64_t t;
+        uint64_t t = 0;
         check(dec.decode_target(total, &t), "decode_target valid");
         const size_t got = find(cum, t);
         same &= got == s;
@@ -90,7 +90,7 @@ int main() {
         lmc::RangeDecoder dec(out.data(), out.size());
         bool same = true;
         for (int s : syms) {
-            uint64_t t;
+            uint64_t t = 0;
             dec.decode_target(total, &t);
             int got = t < big ? 0 : static_cast<int>(t - big) + 1;
             same &= got == s;
@@ -105,7 +105,7 @@ int main() {
     check(!e.encode(10, 7, 16), "cum + freq > total");
     check(!e.encode(0, 1, 0), "total 0");
     check(!e.encode(0, 1, (uint64_t{1} << 33)), "total too large");
-    uint64_t t;
+    uint64_t t = 0;
     std::vector<uint8_t> junk(50, 0xAB);
     lmc::RangeDecoder d(junk.data(), junk.size());
     check(!d.decode_target(0, &t), "decode total 0");
@@ -120,7 +120,7 @@ int main() {
         lmc::RangeDecoder dg(g.data(), g.size());
         bool in_range = true;
         for (int i = 0; i < 5000; ++i) {
-            uint64_t x;
+            uint64_t x = 0;
             dg.decode_target(uint64_t{1} << 16, &x);
             in_range &= x < (uint64_t{1} << 16);
             dg.decode_update(x, 1);

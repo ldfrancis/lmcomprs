@@ -97,6 +97,10 @@ This compresses the first `--bytes` bytes of enwik8, checks the round trip, and 
 | `ttft.py` | Test-time fine-tuning on the input, and packing of the fine-tuned weights |
 | `datasets.py` | Dataset verification (C1, C3) and output-location rules (C2) |
 | `cli.py` | Command-line interface |
+## Reproducing the report
+
+[REPRODUCE.md](REPRODUCE.md) maps every figure and table in the project report (`report/`) to its recorded results and the scripts that produce them, with commands to regenerate the figures (no GPU needed) or to re-run the experiments.
+
 ## Tests
 
 ```bash
